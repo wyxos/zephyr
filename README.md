@@ -276,7 +276,13 @@ Servers are stored globally at `~/.config/zephyr/servers.json`:
 
 ### Project Configuration
 
-Deployment targets are stored per-project at `.zephyr/config.json`:
+Deployment targets are stored per-project at `.zephyr/config.json`.
+
+For app deployments, Zephyr runs `npm run lint` when a lint script exists and
+`php vendor/bin/pint` when Pint is installed. Set `options.skipNpmLint` or
+`options.skipPint` to `true` to skip either tool for a preset. Both default to
+`false`. `options.skipLint` and `--skip-lint` skip both tools. These settings
+control Zephyr's checks. Git hooks can still run their own checks.
 
 ```json
 {
@@ -291,6 +297,8 @@ Deployment targets are stored per-project at `.zephyr/config.json`:
         "skipGitHooks": false,
         "skipTests": false,
         "skipLint": false,
+        "skipNpmLint": false,
+        "skipPint": false,
         "skipVersioning": false,
         "autoCommit": true
       }

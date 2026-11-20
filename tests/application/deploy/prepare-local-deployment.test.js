@@ -49,12 +49,12 @@ describe('application/deploy/prepare-local-deployment', () => {
         mockEnsureCommittedChangesPushed.mockResolvedValue({pushed: false, upstreamRef: 'origin/main'})
         mockEnsureLocalRepositoryState.mockResolvedValue(undefined)
         mockResolveLocalDeploymentCheckSupport.mockResolvedValue({
-            lintCommand: {
+            lintCommands: [{
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint'],
                 label: 'npm lint'
-            },
+            }],
             buildCommand: {
                 type: 'npm',
                 command: 'npm',
@@ -105,6 +105,8 @@ describe('application/deploy/prepare-local-deployment', () => {
             isLaravel: true,
             skipTests: false,
             skipLint: false,
+            skipNpmLint: false,
+            skipPint: false,
             runCommandCapture
         })
         expect(mockEnsureLocalRepositoryState).toHaveBeenCalledWith('main', '/repo/demo', expect.objectContaining({
@@ -147,11 +149,11 @@ describe('application/deploy/prepare-local-deployment', () => {
             logProcessing,
             logSuccess,
             logWarning,
-            lintCommand: expect.objectContaining({
+            lintCommands: [expect.objectContaining({
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint']
-            }),
+            })],
             buildCommand: expect.objectContaining({
                 type: 'npm',
                 command: 'npm',
@@ -236,7 +238,7 @@ describe('application/deploy/prepare-local-deployment', () => {
 
     it('continues when lint support is unavailable', async () => {
         mockResolveLocalDeploymentCheckSupport.mockResolvedValue({
-            lintCommand: null,
+            lintCommands: [],
             testCommand: {
                 command: 'php',
                 args: ['artisan', 'test', '--compact']
@@ -264,7 +266,7 @@ describe('application/deploy/prepare-local-deployment', () => {
         expect(mockEnsureLocalRepositoryState).toHaveBeenCalled()
         expect(mockEnsureCommittedChangesPushed).toHaveBeenCalled()
         expect(mockRunLocalDeploymentChecks).toHaveBeenCalledWith(expect.objectContaining({
-            lintCommand: null,
+            lintCommands: [],
             testCommand: expect.objectContaining({
                 command: 'php',
                 args: ['artisan', 'test', '--compact']
@@ -295,6 +297,8 @@ describe('application/deploy/prepare-local-deployment', () => {
             isLaravel: true,
             skipTests: true,
             skipLint: true,
+            skipNpmLint: false,
+            skipPint: false,
             runCommandCapture
         })
         expect(mockRunLocalDeploymentChecks).toHaveBeenCalledWith(expect.objectContaining({

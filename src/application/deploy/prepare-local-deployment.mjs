@@ -12,6 +12,8 @@ export async function prepareLocalDeployment(config, {
     skipGitHooks = false,
     skipTests = false,
     skipLint = false,
+    skipNpmLint = false,
+    skipPint = false,
     skipVersioning = false,
     autoCommit = false,
     interactive = true,
@@ -39,6 +41,8 @@ export async function prepareLocalDeployment(config, {
         isLaravel: context.isLaravel,
         skipTests,
         skipLint,
+        skipNpmLint,
+        skipPint,
         runCommandCapture
     })
 
@@ -50,13 +54,15 @@ export async function prepareLocalDeployment(config, {
             skipGitHooks,
             skipTests,
             skipLint,
+            skipNpmLint,
+            skipPint,
             forceRunWhenHookPresent: true,
             runCommand,
             runCommandCapture,
             logProcessing,
             logSuccess,
             logWarning,
-            lintCommand: checkSupport.lintCommand,
+            lintCommands: checkSupport.lintCommands,
             buildCommand: checkSupport.buildCommand,
             testCommand: checkSupport.testCommand
         })
@@ -96,12 +102,14 @@ export async function prepareLocalDeployment(config, {
         skipGitHooks,
         skipTests,
         skipLint,
+        skipNpmLint,
+        skipPint,
         runCommand,
         runCommandCapture,
         logProcessing,
         logSuccess,
         logWarning,
-        lintCommand: checkSupport.lintCommand,
+        lintCommands: checkSupport.lintCommands,
         buildCommand: checkSupport.buildCommand,
         testCommand: checkSupport.testCommand
     })

@@ -516,7 +516,10 @@ describe('main entrypoint', () => {
         }))
     })
 
-    it('runs deployment groups and reuses local preparation for repeated branches', async () => {
+    it.each([
+        ['reuses matching checks', {}, true],
+        ['runs different checks', {skipPint: true}, false]
+    ])('%s for presets deploying the same branch', async (_, firstLintPolicy, reuse) => {
         const firstPresetState = {
             name: 'Development v1',
             options: {
@@ -524,6 +527,7 @@ describe('main entrypoint', () => {
                 skipGitHooks: false,
                 skipTests: false,
                 skipLint: false,
+                ...firstLintPolicy,
                 skipVersioning: true,
                 autoCommit: false
             },
@@ -596,14 +600,15 @@ describe('main entrypoint', () => {
             executionMode: expect.objectContaining({
                 skipTests: false,
                 skipLint: false,
+                ...firstLintPolicy,
                 skipVersioning: true
             })
         }))
         expect(mockResolvePendingSnapshot).toHaveBeenNthCalledWith(2, process.cwd(), expect.any(Object), expect.objectContaining({
             executionMode: expect.objectContaining({
-                skipChecks: true,
-                skipTests: true,
-                skipLint: true,
+                skipChecks: reuse,
+                skipTests: reuse,
+                skipLint: reuse,
                 skipVersioning: true
             })
         }))

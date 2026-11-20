@@ -101,19 +101,23 @@ function formatMaintenanceMode(value) {
 }
 
 function formatChecksMode(executionMode) {
-  if (executionMode.skipChecks || (executionMode.skipTests && executionMode.skipLint)) {
+  const skipLint = executionMode.skipLint || (executionMode.skipNpmLint && executionMode.skipPint)
+
+  if (executionMode.skipChecks || (executionMode.skipTests && skipLint)) {
     return 'skipped'
   }
 
+  const lint = executionMode.skipNpmLint ? 'Pint' : executionMode.skipPint ? 'npm lint' : 'lint'
+
   if (executionMode.skipTests) {
-    return 'lint only'
+    return lint + ' only'
   }
 
-  if (executionMode.skipLint) {
+  if (skipLint) {
     return 'tests only'
   }
 
-  return 'lint and tests enabled'
+  return lint + ' and tests enabled'
 }
 
 function formatEnabled(value) {
