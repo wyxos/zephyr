@@ -52,19 +52,13 @@ export async function resolveLocalDeploymentCheckSupport({
     isLaravel,
     skipTests = false,
     skipLint = false,
+    skipNpmLint = false,
+    skipPint = false,
     runCommandCapture
 } = {}) {
-    let lintCommand = null
-
-    if (!skipLint) {
-        try {
-            lintCommand = await preflight.resolveSupportedLintCommand(rootDir, {commandExists})
-        } catch (error) {
-            if (error?.code !== 'ZEPHYR_LINT_COMMAND_NOT_FOUND') {
-                throw error
-            }
-        }
-    }
+    const lintCommands = skipLint
+        ? []
+        : await preflight.resolveSupportedLintCommands(rootDir, {commandExists, skipNpmLint, skipPint})
 
     const buildCommand = isLaravel && !skipTests
         ? await preflight.resolveSupportedBuildCommand(rootDir, {commandExists})
@@ -75,7 +69,7 @@ export async function resolveLocalDeploymentCheckSupport({
         : null
 
     return {
-        lintCommand,
+        lintCommands,
         buildCommand,
         testCommand
     }
@@ -127,23 +121,27 @@ export async function runLocalDeploymentChecks({
     skipGitHooks = false,
     skipTests = false,
     skipLint = false,
+    skipNpmLint = false,
+    skipPint = false,
     forceRunWhenHookPresent = false,
     runCommand,
     runCommandCapture,
     logProcessing,
     logSuccess,
     logWarning,
-    lintCommand = undefined,
+    lintCommands = undefined,
     buildCommand = undefined,
     testCommand = undefined
 } = {}) {
-    const support = lintCommand !== undefined || buildCommand !== undefined || testCommand !== undefined
-        ? {lintCommand, buildCommand, testCommand}
+    const support = lintCommands !== undefined || buildCommand !== undefined || testCommand !== undefined
+        ? {lintCommands: lintCommands ?? [], buildCommand, testCommand}
         : await resolveLocalDeploymentCheckSupport({
             rootDir,
             isLaravel,
             skipTests,
             skipLint,
+            skipNpmLint,
+            skipPint,
             runCommandCapture
         })
 
@@ -172,11 +170,15 @@ export async function runLocalDeploymentChecks({
 
     if (skipLint) {
         logWarning?.('Skipping lint because --skip-lint flag was provided.')
-    } else if (support.lintCommand === null) {
-        logWarning?.('No supported lint command was found. Skipping linting checks.')
+    } else {
+        if (skipNpmLint) logProcessing?.('Skipping npm lint because the preset disables it.')
+        if (skipPint) logProcessing?.('Skipping Laravel Pint because the preset disables it.')
+        if (!skipNpmLint && !skipPint && support.lintCommands.length === 0) {
+            logWarning?.('No supported lint command was found. Skipping linting checks.')
+        }
     }
 
-    const lintRan = skipLint || support.lintCommand === null
+    const lintRan = skipLint || support.lintCommands.length === 0
         ? false
         : await preflight.runLinting(rootDir, {
             runCommand,
@@ -184,7 +186,7 @@ export async function runLocalDeploymentChecks({
             logSuccess,
             logWarning,
             commandExists,
-            lintCommand: support.lintCommand
+            lintCommands: support.lintCommands
         })
 
     if (lintRan) {

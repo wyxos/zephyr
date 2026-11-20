@@ -61,11 +61,14 @@ export async function hasLaravelPint(rootDir) {
   }
 }
 
-export async function resolveSupportedLintCommand(rootDir, {commandExists} = {}) {
-  const hasNpmLint = await hasLintScript(rootDir)
-  const hasPint = await hasLaravelPint(rootDir)
+export async function resolveSupportedLintCommands(rootDir, {
+  commandExists,
+  skipNpmLint = false,
+  skipPint = false
+} = {}) {
+  const commands = []
 
-  if (hasNpmLint) {
+  if (!skipNpmLint && await hasLintScript(rootDir)) {
     if (commandExists && !commandExists('npm')) {
       throw new Error(
         'Release cannot run because `npm run lint` is configured but npm is not available in PATH.\n' +
@@ -73,15 +76,15 @@ export async function resolveSupportedLintCommand(rootDir, {commandExists} = {})
       )
     }
 
-    return {
+    commands.push({
       type: 'npm',
       command: 'npm',
       args: ['run', 'lint'],
       label: 'npm lint'
-    }
+    })
   }
 
-  if (hasPint) {
+  if (!skipPint && await hasLaravelPint(rootDir)) {
     if (commandExists && !commandExists('php')) {
       throw new Error(
         'Release cannot run because Laravel Pint is present but PHP is not available in PATH.\n' +
@@ -89,20 +92,15 @@ export async function resolveSupportedLintCommand(rootDir, {commandExists} = {})
       )
     }
 
-    return {
+    commands.push({
       type: 'pint',
       command: 'php',
       args: ['vendor/bin/pint'],
       label: 'Laravel Pint'
-    }
+    })
   }
 
-  const error = new Error(
-    'Release cannot run because no supported lint command was found.\n' +
-    'Zephyr requires either `npm run lint` or Laravel Pint (`vendor/bin/pint`) before deployment.'
-  )
-  error.code = 'ZEPHYR_LINT_COMMAND_NOT_FOUND'
-  throw error
+  return commands
 }
 
 export async function resolveSupportedBuildCommand(rootDir, {commandExists} = {}) {
@@ -132,33 +130,24 @@ export async function runLinting(rootDir, {
   logProcessing,
   logSuccess,
   commandExists,
-  lintCommand = null
+  lintCommands = null
 } = {}) {
-  const selectedLintCommand = lintCommand ?? await resolveSupportedLintCommand(rootDir, {commandExists})
+  const commands = lintCommands ?? await resolveSupportedLintCommands(rootDir, {commandExists})
 
-  if (selectedLintCommand.type === 'npm') {
-    logProcessing?.('Running npm lint...')
+  for (const lint of commands) {
+    logProcessing?.(`Running ${lint.label}...`)
     try {
-      await runCommand(selectedLintCommand.command, selectedLintCommand.args, {cwd: rootDir, capture: true})
+      await runCommand(lint.command, lint.args, {cwd: rootDir, capture: true})
     } catch (error) {
-      throw new Error(`Linting failed. Fix lint failures before deploying.\n${formatCommandError(error)}`)
+      const message = lint.type === 'pint'
+        ? 'Laravel Pint failed. Fix formatting failures before deploying.'
+        : 'Linting failed. Fix lint failures before deploying.'
+      throw new Error(`${message}\n${formatCommandError(error)}`)
     }
-    logSuccess?.('Linting completed.')
-    return true
+    logSuccess?.(lint.type === 'pint' ? 'Laravel Pint completed.' : 'Linting completed.')
   }
 
-  if (selectedLintCommand.type === 'pint') {
-    logProcessing?.('Running Laravel Pint...')
-    try {
-      await runCommand(selectedLintCommand.command, selectedLintCommand.args, {cwd: rootDir, capture: true})
-    } catch (error) {
-      throw new Error(`Laravel Pint failed. Fix formatting failures before deploying.\n${formatCommandError(error)}`)
-    }
-    logSuccess?.('Linting completed.')
-    return true
-  }
-
-  return false
+  return commands.length > 0
 }
 
 export async function runBuild(rootDir, {

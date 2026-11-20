@@ -32,6 +32,8 @@ export function normalizePresetOptions(options = {}) {
     skipGitHooks: normalizeBoolean(options?.skipGitHooks),
     skipTests: normalizeBoolean(options?.skipTests),
     skipLint: normalizeBoolean(options?.skipLint),
+    ...(options?.skipNpmLint === true ? {skipNpmLint: true} : {}),
+    ...(options?.skipPint === true ? {skipPint: true} : {}),
     skipVersioning: normalizeBoolean(options?.skipVersioning),
     autoCommit: normalizeBoolean(options?.autoCommit)
   }
@@ -58,6 +60,8 @@ export function mergeDeployOptions(executionMode = {}, presetOptions = {}) {
     skipLint: executionMode.explicitSkipLint === true
       ? executionMode.skipLint === true
       : normalizedPresetOptions.skipLint,
+    ...(normalizedPresetOptions.skipNpmLint ? {skipNpmLint: true} : {}),
+    ...(normalizedPresetOptions.skipPint ? {skipPint: true} : {}),
     skipVersioning: executionMode.explicitSkipVersioning === true
       ? executionMode.skipVersioning === true
       : normalizedPresetOptions.skipVersioning,

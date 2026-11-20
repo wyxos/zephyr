@@ -6,7 +6,7 @@ const {
     mockGetGitStatus,
     mockHasUncommittedChanges,
     mockResolveSupportedBuildCommand,
-    mockResolveSupportedLintCommand,
+    mockResolveSupportedLintCommands,
     mockRunBuild,
     mockRunLinting
 } = vi.hoisted(() => ({
@@ -15,7 +15,7 @@ const {
     mockGetGitStatus: vi.fn(),
     mockHasUncommittedChanges: vi.fn(),
     mockResolveSupportedBuildCommand: vi.fn(),
-    mockResolveSupportedLintCommand: vi.fn(),
+    mockResolveSupportedLintCommands: vi.fn(),
     mockRunBuild: vi.fn(),
     mockRunLinting: vi.fn()
 }))
@@ -32,7 +32,7 @@ vi.mock('#src/deploy/local-repo.mjs', () => ({
 vi.mock('#src/deploy/preflight.mjs', () => ({
     commitLintingChanges: mockCommitLintingChanges,
     resolveSupportedBuildCommand: mockResolveSupportedBuildCommand,
-    resolveSupportedLintCommand: mockResolveSupportedLintCommand,
+    resolveSupportedLintCommands: mockResolveSupportedLintCommands,
     runBuild: mockRunBuild,
     runLinting: mockRunLinting
 }))
@@ -49,7 +49,7 @@ describe('application/deploy/run-local-deployment-checks', () => {
         mockGetGitStatus.mockReset()
         mockHasUncommittedChanges.mockReset()
         mockResolveSupportedBuildCommand.mockReset()
-        mockResolveSupportedLintCommand.mockReset()
+        mockResolveSupportedLintCommands.mockReset()
         mockRunBuild.mockReset()
         mockRunLinting.mockReset()
 
@@ -63,12 +63,12 @@ describe('application/deploy/run-local-deployment-checks', () => {
             args: ['run', 'build'],
             label: 'npm build'
         })
-        mockResolveSupportedLintCommand.mockResolvedValue({
+        mockResolveSupportedLintCommands.mockResolvedValue([{
             type: 'npm',
             command: 'npm',
             args: ['run', 'lint'],
             label: 'npm lint'
-        })
+        }])
         mockRunBuild.mockResolvedValue(false)
         mockRunLinting.mockResolvedValue(false)
     })
@@ -89,8 +89,10 @@ describe('application/deploy/run-local-deployment-checks', () => {
             logWarning: vi.fn()
         })
 
-        expect(mockResolveSupportedLintCommand).toHaveBeenCalledWith('/repo/demo', {
-            commandExists: mockCommandExists
+        expect(mockResolveSupportedLintCommands).toHaveBeenCalledWith('/repo/demo', {
+            commandExists: mockCommandExists,
+            skipNpmLint: false,
+            skipPint: false
         })
         expect(runCommandCapture).toHaveBeenCalledWith('php', ['artisan', 'list'], {cwd: '/repo/demo'})
         expect(mockRunLinting).not.toHaveBeenCalled()
@@ -128,11 +130,11 @@ describe('application/deploy/run-local-deployment-checks', () => {
             logSuccess: expect.any(Function),
             logWarning,
             commandExists: mockCommandExists,
-            lintCommand: expect.objectContaining({
+            lintCommands: [expect.objectContaining({
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint']
-            })
+            })]
         }))
         expect(mockCommitLintingChanges).not.toHaveBeenCalled()
         expect(mockRunBuild).toHaveBeenCalledWith('/repo/demo', expect.objectContaining({
@@ -175,11 +177,11 @@ describe('application/deploy/run-local-deployment-checks', () => {
             logSuccess: expect.any(Function),
             logWarning: expect.any(Function),
             commandExists: mockCommandExists,
-            lintCommand: expect.objectContaining({
+            lintCommands: [expect.objectContaining({
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint']
-            })
+            })]
         }))
         expect(mockRunBuild).toHaveBeenCalledWith('/repo/demo', expect.objectContaining({
             runCommand,
@@ -203,12 +205,12 @@ describe('application/deploy/run-local-deployment-checks', () => {
             skipTests: true,
             runCommandCapture: vi.fn()
         })).resolves.toEqual({
-            lintCommand: null,
+            lintCommands: [],
             buildCommand: null,
             testCommand: null
         })
 
-        expect(mockResolveSupportedLintCommand).not.toHaveBeenCalled()
+        expect(mockResolveSupportedLintCommands).not.toHaveBeenCalled()
     })
 
     it('commits lint changes and runs local Laravel tests when needed', async () => {
@@ -238,11 +240,11 @@ describe('application/deploy/run-local-deployment-checks', () => {
             logSuccess,
             logWarning,
             commandExists: mockCommandExists,
-            lintCommand: expect.objectContaining({
+            lintCommands: [expect.objectContaining({
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint']
-            })
+            })]
         }))
         expect(mockHasUncommittedChanges).toHaveBeenCalledWith('/repo/demo', {
             getGitStatus: expect.any(Function)
@@ -321,12 +323,7 @@ describe('application/deploy/run-local-deployment-checks', () => {
     })
 
     it('skips linting when no supported lint command exists', async () => {
-        mockResolveSupportedLintCommand.mockRejectedValue(
-            Object.assign(
-                new Error('Release cannot run because no supported lint command was found.'),
-                {code: 'ZEPHYR_LINT_COMMAND_NOT_FOUND'}
-            )
-        )
+        mockResolveSupportedLintCommands.mockResolvedValue([])
 
         const runCommand = vi.fn()
         const runCommandCapture = vi.fn().mockResolvedValue('test\nqueue:work\n')
@@ -350,12 +347,7 @@ describe('application/deploy/run-local-deployment-checks', () => {
     })
 
     it('returns early for hook-managed releases even when lint support is unavailable', async () => {
-        mockResolveSupportedLintCommand.mockRejectedValue(
-            Object.assign(
-                new Error('Release cannot run because no supported lint command was found.'),
-                {code: 'ZEPHYR_LINT_COMMAND_NOT_FOUND'}
-            )
-        )
+        mockResolveSupportedLintCommands.mockResolvedValue([])
 
         const logProcessing = vi.fn()
 
@@ -389,25 +381,22 @@ describe('application/deploy/run-local-deployment-checks', () => {
             'Zephyr requires Laravel\'s built-in test command before deployment. PHPUnit-only test setups are not supported.'
         )
 
-        expect(mockResolveSupportedLintCommand).toHaveBeenCalledWith('/repo/demo', {
-            commandExists: mockCommandExists
+        expect(mockResolveSupportedLintCommands).toHaveBeenCalledWith('/repo/demo', {
+            commandExists: mockCommandExists,
+            skipNpmLint: false,
+            skipPint: false
         })
     })
 
     it('treats missing lint support as optional and still resolves Laravel tests', async () => {
-        mockResolveSupportedLintCommand.mockRejectedValue(
-            Object.assign(
-                new Error('Release cannot run because no supported lint command was found.'),
-                {code: 'ZEPHYR_LINT_COMMAND_NOT_FOUND'}
-            )
-        )
+        mockResolveSupportedLintCommands.mockResolvedValue([])
 
         await expect(resolveLocalDeploymentCheckSupport({
             rootDir: '/repo/demo',
             isLaravel: true,
             runCommandCapture: vi.fn().mockResolvedValue('test\nqueue:work\n')
         })).resolves.toEqual({
-            lintCommand: null,
+            lintCommands: [],
             buildCommand: {
                 type: 'npm',
                 command: 'npm',

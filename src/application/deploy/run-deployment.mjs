@@ -237,6 +237,8 @@ export async function runDeployment(config, options = {}) {
             skipGitHooks: executionMode?.skipGitHooks === true,
             skipTests: executionMode?.skipTests === true,
             skipLint: executionMode?.skipLint === true,
+            ...(executionMode?.skipNpmLint === true ? {skipNpmLint: true} : {}),
+            ...(executionMode?.skipPint === true ? {skipPint: true} : {}),
             skipVersioning: executionMode?.skipVersioning === true,
             autoCommit: executionMode?.autoCommit === true,
             interactive: executionMode?.interactive !== false,

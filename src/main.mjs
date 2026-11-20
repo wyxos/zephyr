@@ -385,7 +385,7 @@ async function main(optionsOrWorkflowType = null, versionArg = null) {
                 strict: currentExecutionMode.interactive === false,
                 allowMigration: currentExecutionMode.interactive !== false
             })
-            const preparedBranches = new Set()
+            const preparedBranches = new Map()
             const baseGroupExecutionMode = {...currentExecutionMode}
 
             logProcessing?.(`Running deployment group "${deploymentGroup.name}" with ${deploymentGroup.presetNames.length} presets.`)

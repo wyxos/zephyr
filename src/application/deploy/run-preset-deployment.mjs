@@ -26,9 +26,23 @@ function mergePresetExecutionMode(executionMode, presetState) {
     }
 }
 
-function reusePreparedBranchExecutionMode(executionMode, deploymentConfig, preparedBranches, logProcessing) {
-    if (!preparedBranches?.has(deploymentConfig.branch)) {
+function validationPolicy(executionMode) {
+    const skipLint = executionMode.skipLint === true
+
+    return JSON.stringify([
+        executionMode.skipTests === true,
+        skipLint || executionMode.skipNpmLint === true,
+        skipLint || executionMode.skipPint === true
+    ])
+}
+
+function reusePreparedBranchExecutionMode(executionMode, deploymentConfig, previousPolicy, policy, logProcessing) {
+    if (!previousPolicy) {
         return executionMode
+    }
+
+    if (previousPolicy !== policy) {
+        return {...executionMode, skipVersioning: true}
     }
 
     logProcessing?.(
@@ -82,10 +96,13 @@ export async function runPresetDeployment({
         await presetState.applyExecutionMode(targetExecutionMode)
     }
 
+    const policy = validationPolicy(targetExecutionMode)
+    const previousPolicy = preparedBranches?.get(deploymentConfig.branch)
     targetExecutionMode = reusePreparedBranchExecutionMode(
         targetExecutionMode,
         deploymentConfig,
-        preparedBranches,
+        previousPolicy,
+        policy,
         logProcessing
     )
     appContext.executionMode = targetExecutionMode
@@ -112,7 +129,7 @@ export async function runPresetDeployment({
 
     await runRemoteTasks(deploymentConfig, deploymentOptions)
 
-    preparedBranches?.add(deploymentConfig.branch)
+    preparedBranches?.set(deploymentConfig.branch, policy)
 
     return targetExecutionMode
 }

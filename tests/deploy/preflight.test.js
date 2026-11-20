@@ -7,7 +7,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest'
 import {
     commitLintingChanges,
     hasStagedChanges,
-    resolveSupportedLintCommand,
+    resolveSupportedLintCommands,
     runBuild,
     runLinting
 } from '#src/deploy/preflight.mjs'
@@ -71,7 +71,7 @@ describe('deploy/preflight', () => {
         )
     })
 
-    it('prefers package.json lint when available', async () => {
+    it('supports package.json lint when Pint is absent', async () => {
         rootDir = await mkdtemp(join(tmpdir(), 'zephyr-preflight-'))
         await writeFile(join(rootDir, 'package.json'), JSON.stringify({
             scripts: {
@@ -79,14 +79,14 @@ describe('deploy/preflight', () => {
             }
         }, null, 2))
 
-        await expect(resolveSupportedLintCommand(rootDir, {
+        await expect(resolveSupportedLintCommands(rootDir, {
             commandExists: vi.fn().mockReturnValue(true)
-        })).resolves.toEqual({
+        })).resolves.toEqual([{
             type: 'npm',
             command: 'npm',
             args: ['run', 'lint'],
             label: 'npm lint'
-        })
+        }])
     })
 
     it('supports Laravel Pint when npm lint is absent', async () => {
@@ -94,25 +94,58 @@ describe('deploy/preflight', () => {
         await mkdir(join(rootDir, 'vendor', 'bin'), {recursive: true})
         await writeFile(join(rootDir, 'vendor', 'bin', 'pint'), '')
 
-        await expect(resolveSupportedLintCommand(rootDir, {
+        await expect(resolveSupportedLintCommands(rootDir, {
             commandExists: vi.fn().mockImplementation((command) => command === 'php')
-        })).resolves.toEqual({
+        })).resolves.toEqual([{
             type: 'pint',
             command: 'php',
             args: ['vendor/bin/pint'],
             label: 'Laravel Pint'
-        })
+        }])
     })
 
-    it('fails when no supported lint command is configured', async () => {
+    it('returns no commands when neither lint tool is available', async () => {
         rootDir = await mkdtemp(join(tmpdir(), 'zephyr-preflight-'))
 
-        await expect(resolveSupportedLintCommand(rootDir, {
+        await expect(resolveSupportedLintCommands(rootDir, {
             commandExists: vi.fn().mockReturnValue(true)
-        })).rejects.toThrow(
-            'Release cannot run because no supported lint command was found.\n' +
-            'Zephyr requires either `npm run lint` or Laravel Pint (`vendor/bin/pint`) before deployment.'
-        )
+        })).resolves.toEqual([])
+    })
+
+    it.each([
+        ['both tools', {}, ['npm', 'php']],
+        ['Pint only', {skipNpmLint: true}, ['php']],
+        ['npm lint only', {skipPint: true}, ['npm']],
+        ['neither tool', {skipNpmLint: true, skipPint: true}, []]
+    ])('runs %s according to the lint policy', async (_, policy, expected) => {
+        rootDir = await mkdtemp(join(tmpdir(), 'zephyr-preflight-'))
+        await writeFile(join(rootDir, 'package.json'), JSON.stringify({scripts: {lint: 'eslint .'}}))
+        await mkdir(join(rootDir, 'vendor', 'bin'), {recursive: true})
+        await writeFile(join(rootDir, 'vendor', 'bin', 'pint'), '')
+
+        const lintCommands = await resolveSupportedLintCommands(rootDir, {
+            ...policy,
+            commandExists: command => expected.includes(command)
+        })
+        const runCommand = vi.fn()
+
+        await expect(runLinting(rootDir, {runCommand, lintCommands})).resolves.toBe(expected.length > 0)
+        expect(runCommand.mock.calls).toEqual(expected.map(command => [
+            command,
+            command === 'npm' ? ['run', 'lint'] : ['vendor/bin/pint'],
+            {cwd: rootDir, capture: true}
+        ]))
+    })
+
+    it('requires PHP when installed Pint is enabled alongside npm lint', async () => {
+        rootDir = await mkdtemp(join(tmpdir(), 'zephyr-preflight-'))
+        await writeFile(join(rootDir, 'package.json'), JSON.stringify({scripts: {lint: 'eslint .'}}))
+        await mkdir(join(rootDir, 'vendor', 'bin'), {recursive: true})
+        await writeFile(join(rootDir, 'vendor', 'bin', 'pint'), '')
+
+        await expect(resolveSupportedLintCommands(rootDir, {
+            commandExists: command => command === 'npm'
+        })).rejects.toThrow('Laravel Pint is present but PHP is not available')
     })
 
     it('runs npm lint with captured output on success', async () => {
@@ -125,12 +158,12 @@ describe('deploy/preflight', () => {
             logProcessing,
             logSuccess,
             commandExists: vi.fn(),
-            lintCommand: {
+            lintCommands: [{
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint'],
                 label: 'npm lint'
-            }
+            }]
         })).resolves.toBe(true)
 
         expect(runCommand).toHaveBeenCalledWith('npm', ['run', 'lint'], {
@@ -151,12 +184,12 @@ describe('deploy/preflight', () => {
             logProcessing: vi.fn(),
             logSuccess: vi.fn(),
             commandExists: vi.fn(),
-            lintCommand: {
+            lintCommands: [{
                 type: 'npm',
                 command: 'npm',
                 args: ['run', 'lint'],
                 label: 'npm lint'
-            }
+            }]
         })).rejects.toThrow(
             'Linting failed. Fix lint failures before deploying.\n' +
             'npm exited with code 1\n' +
