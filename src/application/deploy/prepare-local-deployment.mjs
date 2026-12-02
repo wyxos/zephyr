@@ -22,7 +22,8 @@ export async function prepareLocalDeployment(config, {
     runCommandCapture,
     logProcessing,
     logSuccess,
-    logWarning
+    logWarning,
+    onFrontendBuilt
 } = {}) {
     await ensureLocalRepositoryState(config.branch, rootDir, {
         runPrompt,
@@ -64,7 +65,8 @@ export async function prepareLocalDeployment(config, {
             logWarning,
             lintCommands: checkSupport.lintCommands,
             buildCommand: checkSupport.buildCommand,
-            testCommand: checkSupport.testCommand
+            testCommand: checkSupport.testCommand,
+            onFrontendBuilt
         })
 
         if (skipVersioning) {
@@ -111,7 +113,8 @@ export async function prepareLocalDeployment(config, {
         logWarning,
         lintCommands: checkSupport.lintCommands,
         buildCommand: checkSupport.buildCommand,
-        testCommand: checkSupport.testCommand
+        testCommand: checkSupport.testCommand,
+        onFrontendBuilt
     })
 
     return context

@@ -93,7 +93,8 @@ export function planLaravelDeploymentTasks({
 
   const steps = []
 
-  if (maintenanceMode && isLaravel) {
+  const manageLaravelMaintenance = maintenanceMode && isLaravel
+  if (manageLaravelMaintenance) {
     steps.push({
       label: 'Enable Laravel maintenance mode',
       command: maintenanceDownCommand ?? `${phpCommand} artisan down`,
@@ -103,7 +104,7 @@ export function planLaravelDeploymentTasks({
 
   steps.push({
     label: `Pull latest changes for ${branch}`,
-    command: createReleasePullCommand(branch, expectedCommit)
+    command: createReleasePullCommand(branch, expectedCommit, {laravelMaintenance: manageLaravelMaintenance})
   })
 
   if (shouldRunComposer) {

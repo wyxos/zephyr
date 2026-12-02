@@ -33,7 +33,7 @@ export function normalizeDeploymentTasks(deployment = {}) {
   }
 }
 
-export function createReleasePullCommand(branch, expectedCommit = null) {
+export function createReleasePullCommand(branch, expectedCommit = null, {laravelMaintenance = false} = {}) {
   if (expectedCommit === null) {
     return `git pull origin ${branch}`
   }
@@ -44,5 +44,9 @@ export function createReleasePullCommand(branch, expectedCommit = null) {
     throw new Error('Release branch is invalid.')
   }
   const quotedBranch = quoteShell(branch)
-  return `test "$(git symbolic-ref --quiet --short HEAD)" = ${quotedBranch} && zephyr_status=$(git status --porcelain) && test -z "$zephyr_status" && git fetch origin ${quotedBranch} && test "$(git rev-parse FETCH_HEAD)" = ${expectedCommit} && git merge --ff-only ${expectedCommit} && test "$(git rev-parse HEAD)" = ${expectedCommit} || { echo "Remote branch or clean checkout does not match the verified release commit ${expectedCommit}; inspect before retrying." >&2; exit 1; }`
+  // Laravel's prerendered maintenance response can be untracked during this step.
+  const cleanCheckout = laravelMaintenance
+    ? `zephyr_status=$(git status --porcelain --untracked-files=no) && test -z "$zephyr_status" && zephyr_untracked=$(git ls-files --others --exclude-standard -- . ':(exclude,top,literal)storage/framework/maintenance.php') && test -z "$zephyr_untracked"`
+    : `zephyr_status=$(git status --porcelain) && test -z "$zephyr_status"`
+  return `test "$(git symbolic-ref --quiet --short HEAD)" = ${quotedBranch} && ${cleanCheckout} && git fetch origin ${quotedBranch} && test "$(git rev-parse FETCH_HEAD)" = ${expectedCommit} && git merge --ff-only ${expectedCommit} && test "$(git rev-parse HEAD)" = ${expectedCommit} || { echo "Remote branch or clean checkout does not match the verified release commit ${expectedCommit}; inspect before retrying." >&2; exit 1; }`
 }

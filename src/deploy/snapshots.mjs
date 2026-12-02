@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-import { ensureDirectory, getPendingTasksPath, getProjectConfigDir } from '../utils/paths.mjs'
+import { ensureDirectory, getPendingTasksPath, getDeploymentStateDir } from '../utils/paths.mjs'
 
 export async function loadPendingTasksSnapshot(rootDir) {
   const snapshotPath = getPendingTasksPath(rootDir)
@@ -17,7 +17,7 @@ export async function loadPendingTasksSnapshot(rootDir) {
 }
 
 export async function savePendingTasksSnapshot(rootDir, snapshot) {
-  const configDir = getProjectConfigDir(rootDir)
+  const configDir = getDeploymentStateDir(rootDir)
   await ensureDirectory(configDir)
   const payload = `${JSON.stringify(snapshot, null, 2)}\n`
   await fs.writeFile(getPendingTasksPath(rootDir), payload)

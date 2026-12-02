@@ -2,6 +2,7 @@ import {mergeDeployOptions} from '../../config/preset-options.mjs'
 import {selectDeploymentTarget} from '../configuration/select-deployment-target.mjs'
 import {resolvePendingSnapshot} from './resolve-pending-snapshot.mjs'
 import {runDeployment} from './run-deployment.mjs'
+import {hasDeploymentTargetState, withDeploymentTargetState} from './deployment-target-state.mjs'
 
 async function runRemoteTasks(config, options = {}) {
     return await runDeployment(config, {
@@ -58,7 +59,7 @@ function reusePreparedBranchExecutionMode(executionMode, deploymentConfig, previ
     }
 }
 
-export async function runPresetDeployment({
+export async function resolvePresetDeployment({
     rootDir,
     configurationService,
     appContext,
@@ -70,7 +71,7 @@ export async function runPresetDeployment({
     baseExecutionMode,
     presetName,
     versionArg,
-    preparedBranches = null
+    persistOptions = true
 } = {}) {
     let targetExecutionMode = {
         ...baseExecutionMode,
@@ -92,9 +93,19 @@ export async function runPresetDeployment({
     targetExecutionMode = mergePresetExecutionMode(targetExecutionMode, presetState)
     appContext.executionMode = targetExecutionMode
 
-    if (presetState) {
+    if (persistOptions && presetState) {
         await presetState.applyExecutionMode(targetExecutionMode)
     }
+
+    return {deploymentConfig, presetState, targetExecutionMode, versionArg}
+}
+
+export async function runPresetDeployment(options = {}) {
+    const {
+        rootDir, appContext, runPrompt, logProcessing, logWarning, preparedBranches = null
+    } = options
+    const {deploymentConfig, presetState, versionArg, targetExecutionMode: resolvedMode} = await resolvePresetDeployment(options)
+    let targetExecutionMode = resolvedMode
 
     const policy = validationPolicy(targetExecutionMode)
     const previousPolicy = preparedBranches?.get(deploymentConfig.branch)
@@ -107,27 +118,35 @@ export async function runPresetDeployment({
     )
     appContext.executionMode = targetExecutionMode
 
-    const snapshotToUse = targetExecutionMode.setup
-        ? null
-        : await resolvePendingSnapshot(rootDir, deploymentConfig, {
-            runPrompt,
-            logProcessing,
-            logWarning,
-            executionMode: targetExecutionMode
-        })
+    async function deploy() {
+        const snapshotToUse = targetExecutionMode.setup
+            ? null
+            : await resolvePendingSnapshot(rootDir, deploymentConfig, {
+                runPrompt,
+                logProcessing,
+                logWarning,
+                executionMode: targetExecutionMode
+            })
 
-    const deploymentOptions = {
-        rootDir,
-        snapshot: snapshotToUse,
-        versionArg,
-        context: appContext
+        const deploymentOptions = {
+            rootDir,
+            snapshot: snapshotToUse,
+            versionArg,
+            context: appContext
+        }
+
+        if (presetState !== undefined) {
+            deploymentOptions.presetState = presetState
+        }
+
+        await runRemoteTasks(deploymentConfig, deploymentOptions)
     }
 
-    if (presetState !== undefined) {
-        deploymentOptions.presetState = presetState
+    if (await hasDeploymentTargetState(rootDir, deploymentConfig)) {
+        await withDeploymentTargetState(rootDir, deploymentConfig, deploy)
+    } else {
+        await deploy()
     }
-
-    await runRemoteTasks(deploymentConfig, deploymentOptions)
 
     preparedBranches?.set(deploymentConfig.branch, policy)
 

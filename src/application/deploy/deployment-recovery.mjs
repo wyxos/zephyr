@@ -1,4 +1,37 @@
+import {AsyncLocalStorage, AsyncResource} from 'node:async_hooks'
 import process from 'node:process'
+
+const deploymentGroupRecovery = new AsyncLocalStorage()
+
+export async function withDeploymentGroupRecovery(callback, {
+    processRef = process,
+    terminate = null,
+    logWarning
+} = {}) {
+    const cleanups = new Set()
+    const controller = new AbortController()
+    const guard = createAbnormalExitGuard({
+        processRef,
+        terminate,
+        logWarning,
+        cleanup: async signal => {
+            const activeCleanups = [...cleanups]
+            controller.abort()
+            const results = await Promise.allSettled(activeCleanups.map(cleanup => cleanup(signal)))
+            for (const result of results) {
+                if (result.status === 'rejected') {
+                    logWarning?.(`Best-effort target recovery after ${signal} failed: ${result.reason?.message ?? result.reason}`)
+                }
+            }
+        }
+    })
+
+    try {
+        return await deploymentGroupRecovery.run(cleanups, () => callback(controller.signal))
+    } finally {
+        guard.unregister()
+    }
+}
 
 export async function maybeRecoverLaravelMaintenanceMode({
     remotePlan,
@@ -137,6 +170,15 @@ export function createAbnormalExitGuard({
     terminate = null,
     logWarning
 } = {}) {
+    const groupCleanups = deploymentGroupRecovery.getStore()
+    if (groupCleanups) {
+        let cleanupPromise
+        // A process event runs outside the subscription scope. Preserve target state during recovery.
+        const run = AsyncResource.bind(signal => cleanupPromise ??= Promise.resolve().then(() => cleanup(signal)))
+        groupCleanups.add(run)
+        return {unregister: () => groupCleanups.delete(run), run}
+    }
+
     const listeners = new Map()
     const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
     let active = true
@@ -201,9 +243,9 @@ export function createAbnormalExitGuard({
     }
 
     for (const signal of signals) {
-        const handler = () => {
+        const handler = AsyncResource.bind(() => {
             void run(signal)
-        }
+        })
 
         listeners.set(signal, handler)
         processRef.once(signal, handler)

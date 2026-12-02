@@ -3,7 +3,7 @@ import os from 'node:os'
 import process from 'node:process'
 
 import {ZephyrError} from '../runtime/errors.mjs'
-import { PROJECT_LOCK_FILE, ensureDirectory, getLockFilePath, getProjectConfigDir } from '../utils/paths.mjs'
+import { PROJECT_LOCK_FILE, ensureDirectory, getLockFilePath, getDeploymentStateDir } from '../utils/paths.mjs'
 
 function createLockPayload() {
   return {
@@ -18,16 +18,25 @@ function createLockKey(details = {}) {
   return `${details.user}@${details.hostname}:${details.pid}:${details.startedAt}`
 }
 
+function localLockOwnerIsRunning(lock) {
+  if (lock.hostname !== os.hostname() || !Number.isSafeInteger(lock.pid) || lock.pid <= 0) return false
+
+  try {
+    process.kill(lock.pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
 function waitForDelay(delayMs) {
   return new Promise((resolve) => setTimeout(resolve, delayMs))
 }
 
-export async function acquireLocalLock(rootDir) {
+export async function acquireLocalLock(rootDir, payload = createLockPayload()) {
   const lockPath = getLockFilePath(rootDir)
-  const configDir = getProjectConfigDir(rootDir)
-  await ensureDirectory(configDir)
-
-  const payload = createLockPayload()
+  const stateDir = getDeploymentStateDir(rootDir)
+  await ensureDirectory(stateDir)
   const payloadJson = JSON.stringify(payload, null, 2)
   await fs.writeFile(lockPath, payloadJson, 'utf8')
 
@@ -176,7 +185,7 @@ export async function compareLocksAndPrompt(rootDir, ssh, remoteCwd, {
   const localKey = createLockKey(localLock)
   const remoteKey = createLockKey(remoteLock)
 
-  if (localKey === remoteKey) {
+  if (localKey === remoteKey && !localLockOwnerIsRunning(localLock)) {
     if (!interactive) {
       throw new ZephyrError(
         `Stale deployment lock detected on the server (started by ${formatLockHolder(remoteLock).startedBy}${formatLockHolder(remoteLock).startedAt}). Remove ${remoteCwd}/.zephyr/${PROJECT_LOCK_FILE} manually before rerunning with --non-interactive.`,
@@ -216,7 +225,7 @@ export async function acquireRemoteLock(ssh, remoteCwd, rootDir, {
       const localKey = createLockKey(localLock)
       const remoteKey = createLockKey(remoteLock)
 
-      if (localKey === remoteKey) {
+      if (localKey === remoteKey && !localLockOwnerIsRunning(localLock)) {
         const resolvedStaleLock = await compareLocksAndPrompt(rootDir, ssh, remoteCwd, {
           runPrompt,
           logWarning,
@@ -272,14 +281,28 @@ export async function acquireRemoteLock(ssh, remoteCwd, rootDir, {
   const payload = createLockPayload()
   const payloadJson = JSON.stringify(payload, null, 2)
   const payloadBase64 = Buffer.from(payloadJson).toString('base64')
-  const createCommand = `mkdir -p .zephyr && echo '${payloadBase64}' | base64 --decode > '${escapedLockPath}'`
+  // Publish a complete lock without overwriting a lock acquired between the read and the create.
+  const createCommand = [
+    'mkdir -p .zephyr',
+    'temp=$(mktemp .zephyr/deploy.lock.XXXXXXXX)',
+    `trap 'rm -f "$temp"' EXIT`,
+    `echo '${payloadBase64}' | base64 --decode > "$temp"`,
+    `ln "$temp" '${escapedLockPath}'`
+  ].join(' && ')
 
   const createResult = await ssh.execCommand(createCommand, { cwd: remoteCwd })
   if (createResult.code !== 0) {
     throw new Error(`Failed to create lock file on server: ${createResult.stderr}`)
   }
 
-  await acquireLocalLock(rootDir)
+  try {
+    await acquireLocalLock(rootDir, payload)
+  } catch (error) {
+    await releaseRemoteLock(ssh, remoteCwd, {logWarning}).catch(releaseError => {
+      logWarning?.(`Failed to release remote lock after local lock failure: ${releaseError.message}`)
+    })
+    throw error
+  }
   return lockPath
 }
 

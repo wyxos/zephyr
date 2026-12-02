@@ -99,6 +99,15 @@ describe('verified release commit pull', () => {
     expect(() => createReleasePullCommand('main', sha)).toThrow('full hexadecimal')
   })
 
+  it('includes the generated maintenance response exception only when managing Laravel maintenance', () => {
+    const [withoutMaintenance] = plan({expectedCommit: commit})
+    const [, withMaintenance] = plan({expectedCommit: commit, maintenanceMode: true})
+    const [withoutLaravel] = plan({expectedCommit: commit, maintenanceMode: true, isLaravel: false})
+    expect(withMaintenance.command).toContain('storage/framework/maintenance.php')
+    expect(withoutMaintenance.command).not.toContain('storage/framework/maintenance.php')
+    expect(withoutLaravel.command).not.toContain('storage/framework/maintenance.php')
+  })
+
   it.each(['--upload-pack=malicious', 'bad branch', 'bad\\branch'])('rejects an invalid branch %s', branch => {
     expect(() => createReleasePullCommand(branch, commit)).toThrow('branch is invalid')
   })

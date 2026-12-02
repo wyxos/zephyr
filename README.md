@@ -164,6 +164,16 @@ Recommended pattern for grouped app deployments:
 zephyr --non-interactive --json --group "Development v1-v4" --maintenance off --skip-versioning
 ```
 
+Add `--jobs <count>` to a non-interactive group to prepare the local release once and run up to that many targets concurrently:
+
+```bash
+zephyr --non-interactive --json --group "Development v1-v4" --skip-versioning --jobs 4
+```
+
+Parallel presets must use the same branch, local validation and frontend build settings, and CI gate. Each preset keeps its own release policy, log, lock, and recovery snapshot. On each host, Zephyr caps dependency installs and frontend builds at two simultaneous operations and serializes database migrations, cache clears, and queue restarts. It reports every target's outcome once the group finishes.
+
+If a target retains a pending deployment, inspect its log and use the existing single-preset recovery flow. Parallel execution requires versioning to be disabled. Without `--jobs`, groups execute sequentially.
+
 Recommended pattern for package releases:
 
 ```bash

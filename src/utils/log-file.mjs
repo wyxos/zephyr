@@ -1,22 +1,31 @@
+import {randomUUID} from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { ensureDirectory, getProjectConfigDir } from './paths.mjs'
+import {currentDeploymentTargetStateDir} from '../application/deploy/deployment-target-state.mjs'
+import {ensureDirectory, getDeploymentStateDir} from './paths.mjs'
 
-let logFilePath = null
+let legacyLogFilePath = null
+const targetLogFilePaths = new Map()
 
 export async function getLogFilePath(rootDir) {
-  if (logFilePath) {
-    return logFilePath
+  const stateDir = getDeploymentStateDir(rootDir)
+  const targetDir = currentDeploymentTargetStateDir(rootDir)
+  const existingPath = targetDir ? targetLogFilePaths.get(targetDir) : legacyLogFilePath
+  if (existingPath) return existingPath
+
+  const dateStr = new Date().toISOString().replace(/:/g, '-').replace(/\..+/, '')
+  const logFilePath = path.join(stateDir, targetDir ? `${dateStr}-${randomUUID()}.log` : `${dateStr}.log`)
+  const ready = ensureDirectory(stateDir).then(() => logFilePath)
+  if (targetDir) targetLogFilePaths.set(targetDir, ready)
+  else legacyLogFilePath = ready
+
+  try {
+    return await ready
+  } catch (error) {
+    if (targetDir && targetLogFilePaths.get(targetDir) === ready) targetLogFilePaths.delete(targetDir)
+    else if (!targetDir && legacyLogFilePath === ready) legacyLogFilePath = null
+    throw error
   }
-
-  const configDir = getProjectConfigDir(rootDir)
-  await ensureDirectory(configDir)
-
-  const now = new Date()
-  const dateStr = now.toISOString().replace(/:/g, '-').replace(/\..+/, '')
-  logFilePath = path.join(configDir, `${dateStr}.log`)
-
-  return logFilePath
 }
 
 export async function writeToLogFile(rootDir, message) {
@@ -26,11 +35,13 @@ export async function writeToLogFile(rootDir, message) {
 }
 
 export async function closeLogFile() {
-  logFilePath = null
+  const targetDir = currentDeploymentTargetStateDir()
+  if (targetDir) targetLogFilePaths.delete(targetDir)
+  else legacyLogFilePath = null
 }
 
 export async function cleanupOldLogs(rootDir) {
-  const configDir = getProjectConfigDir(rootDir)
+  const configDir = getDeploymentStateDir(rootDir)
 
   try {
     const files = await fs.readdir(configDir)

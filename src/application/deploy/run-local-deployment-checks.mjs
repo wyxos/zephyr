@@ -131,7 +131,8 @@ export async function runLocalDeploymentChecks({
     logWarning,
     lintCommands = undefined,
     buildCommand = undefined,
-    testCommand = undefined
+    testCommand = undefined,
+    onFrontendBuilt
 } = {}) {
     const support = lintCommands !== undefined || buildCommand !== undefined || testCommand !== undefined
         ? {lintCommands: lintCommands ?? [], buildCommand, testCommand}
@@ -212,6 +213,7 @@ export async function runLocalDeploymentChecks({
                 logSuccess,
                 buildCommand: support.buildCommand
             })
+            await onFrontendBuilt?.()
         }
 
         await runLocalLaravelTests(rootDir, {

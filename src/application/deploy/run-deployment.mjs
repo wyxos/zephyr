@@ -65,7 +65,9 @@ export async function runDeployment(config, options = {}) {
         rootDir = process.cwd(),
         versionArg = null,
         context,
-        presetState = null
+        presetState = null,
+        prepared = null,
+        scheduleRemoteStep = null
     } = options
 
     const {
@@ -93,8 +95,12 @@ export async function runDeployment(config, options = {}) {
         return
     }
 
-    normalizeDeploymentOptions(Object.prototype.hasOwnProperty.call(snapshot ?? {}, 'deployment') ? snapshot.deployment : executionMode?.deployment)
-    normalizeDeploymentCiPolicy(Object.prototype.hasOwnProperty.call(snapshot ?? {}, 'ci') ? snapshot.ci : executionMode?.ci)
+    const deployment = normalizeDeploymentOptions(Object.prototype.hasOwnProperty.call(snapshot ?? {}, 'deployment') ? snapshot.deployment : executionMode?.deployment)
+    const ci = normalizeDeploymentCiPolicy(Object.prototype.hasOwnProperty.call(snapshot ?? {}, 'ci') ? snapshot.ci : executionMode?.ci)
+    const frontendBuildStrategy = snapshot?.frontendBuildStrategy ?? executionMode?.frontendBuildStrategy ?? 'remote'
+    if (prepared) {
+        assertPreparedRelease(prepared, snapshot, frontendBuildStrategy)
+    }
     await cleanupOldLogs(rootDir)
 
     const privateKeyPath = await resolveSshKeyPath(config.sshKey)
@@ -114,7 +120,8 @@ export async function runDeployment(config, options = {}) {
 
     let lockAcquired = false
     let preserveLocks = false
-    let release = {}
+    let release = prepared ? {expectedCommit: prepared.expectedCommit, deployment, ci: ci ?? false} : {}
+    let abnormalCleanup = null
     const releaseController = new AbortController()
     const assertActiveRelease = () => {
         if (releaseController.signal.aborted) throw new ZephyrError('Release cancelled before the next deployment operation.', {code: 'ZEPHYR_RELEASE_CANCELLED'})
@@ -128,81 +135,93 @@ export async function runDeployment(config, options = {}) {
             throw error
         } finally { executionState.commandInFlight = false }
     }
+    const schedule = (label, step) => {
+        const activeStep = () => {
+            assertActiveRelease()
+            return step()
+        }
+        return scheduleRemoteStep ? scheduleRemoteStep(label, activeStep) : activeStep()
+    }
     const abnormalExitGuard = createAbnormalExitGuard({
         logWarning,
-        cleanup: async (signal) => {
+        cleanup: (signal) => {
             releaseController.abort()
-            let recoverySsh = null
-            let recoveryExecutor = executeRemote
-
-            try {
-                if (preserveLocks || executionState.commandInFlight) {
-                    preserveLocks = true
-                    logWarning?.('Remote command outcome is unknown after interruption. Pending state and locks are retained; inspect the server before resuming. No recovery commands were sent.')
-                    return
-                }
-                if (!lockAcquired) return
-                if (remoteCwd) {
-                    ({ssh: recoverySsh} = await connectToRemoteDeploymentTarget({
-                        config,
-                        createSshClient,
-                        sshUser,
-                        privateKey,
-                        privateKeyPath,
-                        remoteCwd,
-                        logProcessing,
-                        message: `Reconnecting to ${config.sshAlias || config.serverIp} as ${sshUser} for abnormal-exit recovery...`
-                    }))
-
-                    recoveryExecutor = trackExecutor(createRemoteExecutor({
-                        ssh: recoverySsh,
-                        rootDir,
-                        remoteCwd,
-                        writeToLogFile,
-                        logProcessing,
-                        logSuccess,
-                        logError
-                    }))
-                }
-
-                await maybeRecoverFrontendArtifact({
-                    remotePlan,
-                    executionState,
-                    executeRemote: recoveryExecutor,
-                    logProcessing,
-                    logWarning
-                })
-
-                if (!preserveLocks && remotePlan) await maybeRecoverLaravelMaintenanceMode({
-                    remotePlan,
-                    executionState,
-                    executeRemote: recoveryExecutor,
-                    runPrompt,
-                    logProcessing,
-                    logWarning,
-                    executionMode,
-                    forceAutoRecovery: true,
-                    reason: signal
-                })
-            } finally {
-                await cleanupDeploymentResources({
-                    rootDir,
-                    ssh: recoverySsh ?? ssh,
-                    remoteCwd,
-                    lockAcquired,
-                    preserveLocks,
-                    logWarning
-                })
-                lockAcquired = false
-
-                if (recoverySsh && ssh && recoverySsh !== ssh) {
-                    ssh.dispose()
-                }
-
-                ssh = null
-            }
+            abnormalCleanup = recoverInterruptedDeployment(signal)
+            return abnormalCleanup
         }
     })
+
+    async function recoverInterruptedDeployment(signal) {
+        let recoverySsh = null
+        let recoveryExecutor = executeRemote
+
+        try {
+            if (preserveLocks || executionState.commandInFlight) {
+                preserveLocks = true
+                logWarning?.('Remote command outcome is unknown after interruption. Pending state and locks are retained; inspect the server before resuming. No recovery commands were sent.')
+                return
+            }
+            if (!lockAcquired) return
+            if (remoteCwd) {
+                ({ssh: recoverySsh} = await connectToRemoteDeploymentTarget({
+                    config,
+                    createSshClient,
+                    sshUser,
+                    privateKey,
+                    privateKeyPath,
+                    remoteCwd,
+                    logProcessing,
+                    message: `Reconnecting to ${config.sshAlias || config.serverIp} as ${sshUser} for abnormal-exit recovery...`
+                }))
+
+                recoveryExecutor = trackExecutor(createRemoteExecutor({
+                    ssh: recoverySsh,
+                    rootDir,
+                    remoteCwd,
+                    writeToLogFile,
+                    logProcessing,
+                    logSuccess,
+                    logError
+                }))
+            }
+
+            await maybeRecoverFrontendArtifact({
+                remotePlan,
+                executionState,
+                executeRemote: recoveryExecutor,
+                logProcessing,
+                logWarning
+            })
+
+            if (!preserveLocks && remotePlan) await maybeRecoverLaravelMaintenanceMode({
+                remotePlan,
+                executionState,
+                executeRemote: recoveryExecutor,
+                runPrompt,
+                logProcessing,
+                logWarning,
+                executionMode,
+                forceAutoRecovery: true,
+                reason: signal
+            })
+        } finally {
+            await cleanupDeploymentResources({
+                rootDir,
+                ssh: recoverySsh ?? ssh,
+                remoteCwd,
+                lockAcquired,
+                preserveLocks,
+                logWarning
+            })
+            lockAcquired = false
+
+            if (recoverySsh && ssh && recoverySsh !== ssh) {
+                ssh.dispose()
+            }
+
+            ssh = null
+        }
+    }
 
     try {
         ({ssh, remoteCwd} = await connectToRemoteDeploymentTarget({
@@ -226,58 +245,66 @@ export async function runDeployment(config, options = {}) {
             logWarning
         })
 
-        // Reconnect after local checks so long-running validation does not hold a stale SSH session open.
-        await ssh.dispose()
-        ssh = null
+        let requiredPhpVersion = prepared?.requiredPhpVersion
+        if (prepared) {
+            if (frontendBuildStrategy === 'local-artifact' && !remoteState.remoteIsLaravel) {
+                throw new ZephyrError('Local-artifact parallel deployments require a Laravel target.', {
+                    code: 'ZEPHYR_PARALLEL_ARTIFACT_TARGET_INVALID'
+                })
+            }
+            frontendArtifact = prepared.frontendArtifact
+        } else {
+            // Reconnect after local checks so long-running validation does not hold a stale SSH session open.
+            await ssh.dispose()
+            ssh = null
 
-        const {requiredPhpVersion} = await prepareLocalDeployment(config, {
-            snapshot,
-            rootDir,
-            versionArg,
-            skipGitHooks: executionMode?.skipGitHooks === true,
-            skipTests: executionMode?.skipTests === true,
-            skipLint: executionMode?.skipLint === true,
-            ...(executionMode?.skipNpmLint === true ? {skipNpmLint: true} : {}),
-            ...(executionMode?.skipPint === true ? {skipPint: true} : {}),
-            skipVersioning: executionMode?.skipVersioning === true,
-            autoCommit: executionMode?.autoCommit === true,
-            interactive: executionMode?.interactive !== false,
-            runPrompt,
-            runCommand,
-            runCommandCapture: context.runCommandCapture,
-            logProcessing,
-            logSuccess,
-            logWarning
-        })
-
-        release = await prepareDeploymentRelease({config, snapshot, executionMode, rootDir, context, signal: releaseController.signal})
-        assertActiveRelease()
-
-        const frontendBuildStrategy = snapshot?.frontendBuildStrategy ??
-            executionMode?.frontendBuildStrategy ??
-            'remote'
-
-        if (remoteState?.remoteIsLaravel && frontendBuildStrategy === 'local-artifact') {
-            frontendArtifact = await prepareLocalFrontendArtifact({
+            const localPreparation = await prepareLocalDeployment(config, {
+                snapshot,
                 rootDir,
+                versionArg,
+                skipGitHooks: executionMode?.skipGitHooks === true,
+                skipTests: executionMode?.skipTests === true,
+                skipLint: executionMode?.skipLint === true,
+                ...(executionMode?.skipNpmLint === true ? {skipNpmLint: true} : {}),
+                ...(executionMode?.skipPint === true ? {skipPint: true} : {}),
+                skipVersioning: executionMode?.skipVersioning === true,
+                autoCommit: executionMode?.autoCommit === true,
+                interactive: executionMode?.interactive !== false,
+                runPrompt,
                 runCommand,
                 runCommandCapture: context.runCommandCapture,
                 logProcessing,
-                logSuccess
+                logSuccess,
+                logWarning
             })
-        }
+            requiredPhpVersion = localPreparation.requiredPhpVersion
 
-        assertActiveRelease()
-        ;({ssh} = await connectToRemoteDeploymentTarget({
-            config,
-            createSshClient,
-            sshUser,
-            privateKey,
-            privateKeyPath,
-            remoteCwd,
-            logProcessing,
-            message: `Reconnecting to ${config.sshAlias || config.serverIp} as ${sshUser}...`
-        }))
+            release = await prepareDeploymentRelease({config, snapshot, executionMode, rootDir, context, signal: releaseController.signal})
+            assertActiveRelease()
+
+            if (remoteState?.remoteIsLaravel && frontendBuildStrategy === 'local-artifact') {
+                frontendArtifact = await prepareLocalFrontendArtifact({
+                    rootDir,
+                    runCommand,
+                    runCommandCapture: context.runCommandCapture,
+                    logProcessing,
+                    logSuccess
+                })
+            }
+
+            assertActiveRelease()
+            ;({ssh} = await connectToRemoteDeploymentTarget({
+                config,
+                createSshClient,
+                sshUser,
+                privateKey,
+                privateKeyPath,
+                remoteCwd,
+                logProcessing,
+                message: `Reconnecting to ${config.sshAlias || config.serverIp} as ${sshUser}...`
+            }))
+
+        }
 
         assertActiveRelease()
         logProcessing('Connection established. Acquiring deployment lock on server...')
@@ -303,6 +330,7 @@ export async function runDeployment(config, options = {}) {
         })
 
         executeRemote = trackExecutor(remoteExecutor)
+        const executeDeploymentStep = (label, ...args) => schedule(label, () => executeRemote(label, ...args))
 
         if (release.expectedCommit && !snapshot) await savePendingTasksSnapshot(rootDir, {
             serverName: config.serverName, branch: config.branch, projectPath: config.projectPath,
@@ -321,7 +349,7 @@ export async function runDeployment(config, options = {}) {
             maintenanceModeEnabled: remoteState?.maintenanceModeEnabled,
             ssh,
             remoteCwd,
-            executeRemote,
+            executeRemote: executeDeploymentStep,
             runPrompt,
             logProcessing,
             logSuccess,
@@ -331,11 +359,12 @@ export async function runDeployment(config, options = {}) {
         })
 
         if (remotePlan.usesFrontendArtifact) {
+            const putFile = trackExecutor((...args) => ssh.putFile(...args))
             await uploadFrontendArtifact({
                 artifact: frontendArtifact,
-                ssh,
+                ssh: {putFile: (...args) => schedule('Upload frontend artifact', () => putFile(...args))},
                 remoteCwd,
-                executeRemote,
+                executeRemote: executeDeploymentStep,
                 logProcessing,
                 logSuccess
             })
@@ -343,13 +372,13 @@ export async function runDeployment(config, options = {}) {
 
         await executeRemoteDeploymentPlan({
             rootDir,
-            executeRemote,
+            executeRemote: executeDeploymentStep,
             steps: remotePlan.steps,
             usefulSteps: remotePlan.usefulSteps,
             pendingSnapshot: remotePlan.pendingSnapshot,
             logProcessing,
             executionState,
-            afterExecution: () => verifyDeploymentRelease({release, executeRemote, remotePlan, logSuccess})
+            afterExecution: () => verifyDeploymentRelease({release, executeRemote: executeDeploymentStep, remotePlan, logSuccess})
         })
 
         logSuccess('\nDeployment commands completed successfully.')
@@ -357,6 +386,10 @@ export async function runDeployment(config, options = {}) {
         const logPath = await getLogFilePath(rootDir)
         logSuccess(`\nAll task output has been logged to: ${logPath}`)
     } catch (error) {
+        if (abnormalCleanup) {
+            await abnormalCleanup
+            throw error
+        }
         const logPath = await getLogFilePath(rootDir).catch(() => null)
         if (logPath) {
             logError(`\nTask output has been logged to: ${logPath}`)
@@ -399,7 +432,7 @@ export async function runDeployment(config, options = {}) {
     } finally {
         abnormalExitGuard.unregister()
 
-        if (frontendArtifact) {
+        if (frontendArtifact && !prepared) {
             try {
                 await frontendArtifact.cleanupLocal()
             } catch (error) {
@@ -407,7 +440,8 @@ export async function runDeployment(config, options = {}) {
             }
         }
 
-        await cleanupDeploymentResources({
+        if (abnormalCleanup) await abnormalCleanup
+        else await cleanupDeploymentResources({
             rootDir,
             ssh,
             remoteCwd,
@@ -415,5 +449,17 @@ export async function runDeployment(config, options = {}) {
             preserveLocks,
             logWarning
         })
+    }
+}
+
+function assertPreparedRelease(prepared, snapshot, frontendBuildStrategy) {
+    if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(prepared.expectedCommit ?? '')) {
+        throw new ZephyrError('Cannot resolve the exact shared release commit.', {code: 'ZEPHYR_RELEASE_COMMIT_INVALID'})
+    }
+    if (snapshot?.expectedCommit && snapshot.expectedCommit !== prepared.expectedCommit) {
+        throw new ZephyrError('The pending target belongs to a different release commit.', {code: 'ZEPHYR_RELEASE_COMMIT_CHANGED'})
+    }
+    if (frontendBuildStrategy === 'local-artifact' && prepared.frontendArtifact?.commit !== prepared.expectedCommit) {
+        throw new ZephyrError('The prepared frontend artifact must match the shared release commit.', {code: 'ZEPHYR_RELEASE_COMMIT_CHANGED'})
     }
 }

@@ -26,6 +26,7 @@ describe('cli/options', () => {
             setup: false,
             presetName: 'production',
             groupName: null,
+            jobs: 1,
             resumePending: true,
             discardPending: false,
             maintenanceMode: true,

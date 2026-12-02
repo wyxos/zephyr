@@ -15,6 +15,7 @@ import {createAppContext} from './runtime/app-context.mjs'
 import {createConfigurationService} from './application/configuration/service.mjs'
 import {resolveDeploymentGroup} from './application/configuration/deployment-groups.mjs'
 import {runPresetDeployment} from './application/deploy/run-preset-deployment.mjs'
+import {runParallelDeploymentGroup, withProjectDeploymentLease} from './application/deploy/run-parallel-deployment-group.mjs'
 import {assertLaravelSetupProject} from './application/deploy/verify-laravel-setup.mjs'
 import {releasePackageThenDeployConsumer} from './application/consumer/release-package-then-deploy-consumer.mjs'
 import {SKIP_GIT_HOOKS_WARNING} from './utils/git-hooks.mjs'
@@ -48,6 +49,7 @@ function normalizeMainOptions(firstArg = null, secondArg = null) {
             setup: firstArg.setup === true,
             presetName: firstArg.presetName ?? null,
             groupName: firstArg.groupName ?? null,
+            jobs: firstArg.jobs ?? 1,
             resumePending: firstArg.resumePending === true,
             discardPending: firstArg.discardPending === true,
             maintenanceMode: firstArg.maintenanceMode ?? null,
@@ -101,6 +103,7 @@ function normalizeMainOptions(firstArg = null, secondArg = null) {
         setup: false,
         presetName: null,
         groupName: null,
+        jobs: 1,
         resumePending: false,
         discardPending: false,
         maintenanceMode: null,
@@ -346,52 +349,82 @@ async function main(optionsOrWorkflowType = null, versionArg = null) {
             return
         }
 
-        await bootstrap.ensureGitignoreEntry(rootDir, {
-            projectConfigDir: PROJECT_CONFIG_DIR,
-            runCommand,
-            logSuccess,
-            logWarning,
-            skipGitHooks: currentExecutionMode.skipGitHooks
-        })
-        await bootstrap.ensureProjectReleaseScript(rootDir, {
-            runPrompt,
-            runCommand,
-            logSuccess,
-            logWarning,
-            skipGitHooks: currentExecutionMode.skipGitHooks,
-            interactive: currentExecutionMode.interactive,
-            releaseScriptName: RELEASE_SCRIPT_NAME,
-            releaseScriptCommand: RELEASE_SCRIPT_COMMAND
-        })
-
-        const packageJsonPath = path.join(rootDir, 'package.json')
-        const composerJsonPath = path.join(rootDir, 'composer.json')
-        const hasPackageJson = await fs.access(packageJsonPath).then(() => true).catch(() => false)
-        const hasComposerJson = await fs.access(composerJsonPath).then(() => true).catch(() => false)
-
-        if (!currentExecutionMode.setup && (hasPackageJson || hasComposerJson)) {
-            logProcessing('Validating dependencies...')
-            await validateLocalDependencies(rootDir, runPrompt, logSuccess, {
-                interactive: currentExecutionMode.interactive,
-                skipGitHooks: currentExecutionMode.skipGitHooks
-            })
-        }
-
-        if (currentExecutionMode.groupName) {
-            const deploymentGroup = await resolveDeploymentGroup(rootDir, {
-                groupName: currentExecutionMode.groupName,
+        const dispatchAppDeployment = async signal => {
+            await bootstrap.ensureGitignoreEntry(rootDir, {
+                projectConfigDir: PROJECT_CONFIG_DIR,
+                runCommand,
                 logSuccess,
                 logWarning,
-                strict: currentExecutionMode.interactive === false,
-                allowMigration: currentExecutionMode.interactive !== false
+                skipGitHooks: currentExecutionMode.skipGitHooks
             })
-            const preparedBranches = new Map()
-            const baseGroupExecutionMode = {...currentExecutionMode}
+            await bootstrap.ensureProjectReleaseScript(rootDir, {
+                runPrompt,
+                runCommand,
+                logSuccess,
+                logWarning,
+                skipGitHooks: currentExecutionMode.skipGitHooks,
+                interactive: currentExecutionMode.interactive,
+                releaseScriptName: RELEASE_SCRIPT_NAME,
+                releaseScriptCommand: RELEASE_SCRIPT_COMMAND
+            })
 
-            logProcessing?.(`Running deployment group "${deploymentGroup.name}" with ${deploymentGroup.presetNames.length} presets.`)
+            const packageJsonPath = path.join(rootDir, 'package.json')
+            const composerJsonPath = path.join(rootDir, 'composer.json')
+            const hasPackageJson = await fs.access(packageJsonPath).then(() => true).catch(() => false)
+            const hasComposerJson = await fs.access(composerJsonPath).then(() => true).catch(() => false)
 
-            for (const [index, presetName] of deploymentGroup.presetNames.entries()) {
-                logProcessing?.(`\nDeploying group target ${index + 1}/${deploymentGroup.presetNames.length}: ${presetName}`)
+            if (!currentExecutionMode.setup && (hasPackageJson || hasComposerJson)) {
+                logProcessing('Validating dependencies...')
+                await validateLocalDependencies(rootDir, runPrompt, logSuccess, {
+                    interactive: currentExecutionMode.interactive,
+                    skipGitHooks: currentExecutionMode.skipGitHooks
+                })
+            }
+
+            if (currentExecutionMode.groupName) {
+                const deploymentGroup = await resolveDeploymentGroup(rootDir, {
+                    groupName: currentExecutionMode.groupName,
+                    logSuccess,
+                    logWarning,
+                    strict: currentExecutionMode.interactive === false,
+                    allowMigration: currentExecutionMode.interactive !== false
+                })
+                const preparedBranches = new Map()
+                const baseGroupExecutionMode = {...currentExecutionMode}
+
+                logProcessing?.(`Running deployment group "${deploymentGroup.name}" with ${deploymentGroup.presetNames.length} presets.`)
+
+                if (options.jobs > 1) {
+                    await runParallelDeploymentGroup({
+                        rootDir,
+                        configurationService,
+                        appContext,
+                        baseExecutionMode: baseGroupExecutionMode,
+                        presetNames: deploymentGroup.presetNames,
+                        jobs: options.jobs,
+                        signal
+                    })
+                    return
+                }
+
+                for (const [index, presetName] of deploymentGroup.presetNames.entries()) {
+                    logProcessing?.(`\nDeploying group target ${index + 1}/${deploymentGroup.presetNames.length}: ${presetName}`)
+                    currentExecutionMode = await runPresetDeployment({
+                        rootDir,
+                        configurationService,
+                        appContext,
+                        runPrompt,
+                        logProcessing,
+                        logSuccess,
+                        logWarning,
+                        emitEvent,
+                        baseExecutionMode: baseGroupExecutionMode,
+                        presetName,
+                        versionArg: options.versionArg,
+                        preparedBranches
+                    })
+                }
+            } else {
                 currentExecutionMode = await runPresetDeployment({
                     rootDir,
                     configurationService,
@@ -401,27 +434,14 @@ async function main(optionsOrWorkflowType = null, versionArg = null) {
                     logSuccess,
                     logWarning,
                     emitEvent,
-                    baseExecutionMode: baseGroupExecutionMode,
-                    presetName,
-                    versionArg: options.versionArg,
-                    preparedBranches
+                    baseExecutionMode: currentExecutionMode,
+                    presetName: currentExecutionMode.presetName,
+                    versionArg: options.versionArg
                 })
             }
-        } else {
-            currentExecutionMode = await runPresetDeployment({
-                rootDir,
-                configurationService,
-                appContext,
-                runPrompt,
-                logProcessing,
-                logSuccess,
-                logWarning,
-                emitEvent,
-                baseExecutionMode: currentExecutionMode,
-                presetName: currentExecutionMode.presetName,
-                versionArg: options.versionArg
-            })
         }
+
+        await withProjectDeploymentLease(rootDir, dispatchAppDeployment, {logWarning})
 
         emitEvent?.('run_completed', {
             message: 'Zephyr workflow completed successfully.',

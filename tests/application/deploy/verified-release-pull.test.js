@@ -51,6 +51,28 @@ describe('verified release pull against an isolated Git remote', () => {
     expect(git(['diff', '--', 'release.txt'], deployed)).toContain('uncommitted edit')
   })
 
+  it('accepts only the untracked generated response during Laravel maintenance', () => {
+    const expected = commit()
+    const maintenancePath = 'storage/framework/maintenance.php'
+    mkdirSync(path.join(deployed, 'storage/framework'), {recursive: true})
+    writeFileSync(path.join(deployed, maintenancePath), 'Generated maintenance response')
+    const normal = createReleasePullCommand('main', expected)
+    const duringMaintenance = createReleasePullCommand('main', expected, {laravelMaintenance: true})
+    const pull = command => execFileSync(bash, ['-c', command], {cwd: deployed, stdio: 'pipe'})
+
+    expect(() => pull(normal)).toThrow()
+    const unrelated = path.join(deployed, 'storage/framework/unrelated.php')
+    writeFileSync(unrelated, 'Unexpected file')
+    expect(() => pull(duringMaintenance)).toThrow()
+    rmSync(unrelated)
+
+    pull(duringMaintenance)
+    expect(git(['rev-parse', 'HEAD'], deployed)).toBe(expected)
+
+    git(['add', maintenancePath], deployed)
+    expect(() => pull(duringMaintenance)).toThrow()
+  })
+
   it('rejects a different checked-out branch without changing it', () => {
     const before = git(['rev-parse', 'HEAD'], deployed)
     const expected = commit()

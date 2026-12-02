@@ -175,6 +175,53 @@ describe('application/deploy/run-deployment', () => {
         expect(lockFileWrites.length).toBeGreaterThan(0)
     })
 
+    it('deploys the shared commit and artifact using one SSH session and scheduled steps', async () => {
+        mockReadFile.mockResolvedValueOnce('-----BEGIN RSA PRIVATE KEY-----')
+        mockReaddir.mockResolvedValue([])
+        mockConnect.mockResolvedValue()
+        mockDispose.mockResolvedValue()
+        mockExecCommand.mockImplementation(async (command) => {
+            const response = {stdout: '', stderr: '', code: 0}
+            if (command.includes('printf "%s" "$HOME"')) return {...response, stdout: '/home/runcloud'}
+            if (command.includes('ls -1 /RunCloud/Packages')) return {...response, stdout: 'php84rc\n'}
+            if (command.includes('/RunCloud/Packages/php84rc/bin/php -r')) return {...response, stdout: '8.4.6'}
+            if (command.includes('LOCK_NOT_FOUND')) return {...response, stdout: 'LOCK_NOT_FOUND'}
+            if (command.includes('grep -q "laravel/framework"')) return {...response, stdout: 'yes'}
+            if (command.includes('git diff --name-only')) return {...response, stdout: 'resources/js/app.js\n'}
+            return response
+        })
+
+        const {runDeployment} = await import('#src/application/deploy/run-deployment.mjs')
+        const {createAppContext} = await import('#src/runtime/app-context.mjs')
+        const expectedCommit = 'b'.repeat(40)
+        const artifact = await mockPrepareLocalFrontendArtifact()
+        mockPrepareLocalFrontendArtifact.mockClear()
+        const scheduleRemoteStep = vi.fn(async (_label, callback) => await callback())
+
+        await runDeployment({
+            serverIp: '127.0.0.1',
+            projectPath: '~/app',
+            branch: 'development',
+            sshUser: 'forge',
+            sshKey: '~/.ssh/id_rsa'
+        }, {
+            context: createAppContext({
+                executionMode: {workflow: 'deploy', frontendBuildStrategy: 'local-artifact'}
+            }),
+            prepared: {requiredPhpVersion: '8.4.0', expectedCommit, frontendArtifact: artifact},
+            scheduleRemoteStep
+        })
+
+        expect(mockConnect).toHaveBeenCalledOnce()
+        expect(mockPrepareLocalDeployment).not.toHaveBeenCalled()
+        expect(mockPrepareLocalFrontendArtifact).not.toHaveBeenCalled()
+        expect(mockCleanupLocalFrontendArtifact).not.toHaveBeenCalled()
+        expect(mockUploadFrontendArtifact).toHaveBeenCalledWith(expect.objectContaining({artifact}))
+        const executedCommands = mockExecCommand.mock.calls.map(([command]) => command)
+        expect(executedCommands.some(command => command.includes(`test "$(git rev-parse HEAD)" = ${expectedCommit}`))).toBe(true)
+        expect(scheduleRemoteStep).toHaveBeenCalledWith('Verify deployed commit', expect.any(Function))
+    })
+
     it('rebuilds a resumed local frontend artifact before remote app mutations', async () => {
         mockReadFile.mockResolvedValueOnce('-----BEGIN RSA PRIVATE KEY-----')
         mockAccess.mockResolvedValue(undefined)

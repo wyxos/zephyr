@@ -1,3 +1,4 @@
+import os from 'node:os'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const mockReadFile = vi.fn()
@@ -169,6 +170,43 @@ describe('deploy/locks', () => {
     expect(wait).toHaveBeenCalledTimes(1)
     expect(ssh.execCommand).toHaveBeenCalledTimes(4)
     expect(mockWriteFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('publishes the remote lock atomically and records the same owner locally', async () => {
+    const { acquireRemoteLock } = await import('#src/deploy/locks.mjs')
+    const ssh = {execCommand: vi.fn()
+      .mockResolvedValueOnce({code: 0, stdout: 'LOCK_NOT_FOUND'})
+      .mockResolvedValueOnce({code: 0})}
+
+    await acquireRemoteLock(ssh, '/srv/app', '/workspace/project')
+
+    const [command] = ssh.execCommand.mock.calls[1]
+    expect(command).toContain(`ln "$temp" '.zephyr/deploy.lock'`)
+    const [, encoded] = /echo '([^']+)'/.exec(command)
+    expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(mockWriteFile.mock.calls[0][1])
+  })
+
+  it('leaves another owner’s lock untouched if it wins the remote create race', async () => {
+    const { acquireRemoteLock } = await import('#src/deploy/locks.mjs')
+    const ssh = {execCommand: vi.fn()
+      .mockResolvedValueOnce({code: 0, stdout: 'LOCK_NOT_FOUND'})
+      .mockResolvedValueOnce({code: 1, stderr: 'File exists'})}
+
+    await expect(acquireRemoteLock(ssh, '/srv/app', '/workspace/project')).rejects.toThrow('File exists')
+    expect(ssh.execCommand).toHaveBeenCalledTimes(2)
+    expect(mockWriteFile).not.toHaveBeenCalled()
+  })
+
+  it('does not mark a matching active local lock as stale', async () => {
+    const { acquireRemoteLock } = await import('#src/deploy/locks.mjs')
+    const lock = JSON.stringify({user: 'local', hostname: os.hostname(), pid: process.pid})
+    mockReadFile.mockResolvedValueOnce(lock)
+    const ssh = {execCommand: vi.fn().mockResolvedValueOnce({code: 0, stdout: lock})}
+
+    await expect(acquireRemoteLock(ssh, '/srv/app', '/workspace/project', {interactive: false}))
+      .rejects.toThrow('Another deployment is currently in progress')
+    expect(ssh.execCommand).toHaveBeenCalledTimes(1)
+    expect(mockWriteFile).not.toHaveBeenCalled()
   })
 
   it('fails in non-interactive mode when a matching stale remote lock is detected', async () => {

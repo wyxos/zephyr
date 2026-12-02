@@ -57,7 +57,8 @@ export function parseCliOptions(args = process.argv.slice(2)) {
         .option('--json', 'Emit NDJSON events to stdout. Requires --non-interactive.')
         .option('--setup', 'Configure an app deployment target and verify SSH connectivity without deploying.')
         .option('--preset <name>', 'Preset name to use for non-interactive app deployments.')
-        .option('--group <name>', 'Deployment group name to run multiple app deployment presets in sequence.')
+        .option('--group <name>', 'Deployment group containing multiple app deployment presets.')
+        .option('--jobs <count>', 'Maximum concurrent targets for a non-interactive app deployment group (default: 1).')
         .option('--resume-pending', 'Resume a saved pending deployment snapshot without prompting.')
         .option('--discard-pending', 'Discard a saved pending deployment snapshot without prompting.')
         .option('--maintenance <mode>', 'Laravel maintenance mode policy for app deployments (on|off).')
@@ -105,6 +106,7 @@ export function parseCliOptions(args = process.argv.slice(2)) {
         setup: Boolean(options.setup),
         presetName: options.preset ?? null,
         groupName: options.group ?? null,
+        jobs: options.jobs === undefined ? 1 : Number(options.jobs),
         resumePending: Boolean(options.resumePending),
         discardPending: Boolean(options.discardPending),
         maintenanceMode: normalizeMaintenanceMode(options.maintenance),
@@ -153,6 +155,7 @@ export function validateCliOptions(options = {}) {
         thenDeploy = null,
         presetName = null,
         groupName = null,
+        jobs = 1,
         resumePending = false,
         discardPending = false,
         maintenanceMode = null,
@@ -178,6 +181,14 @@ export function validateCliOptions(options = {}) {
 
     if (json && !nonInteractive) {
         throw new InvalidCliOptionsError('--json requires --non-interactive.')
+    }
+
+    if (!Number.isSafeInteger(jobs) || jobs < 1) {
+        throw new InvalidCliOptionsError('--jobs must be a positive integer.')
+    }
+
+    if (jobs > 1 && (!groupName || !nonInteractive || workflowType || setup || resumePending || discardPending || versionArg)) {
+        throw new InvalidCliOptionsError('Parallel jobs require a non-interactive app deployment group with no version or pending release action.')
     }
 
     if (resumePending && discardPending) {

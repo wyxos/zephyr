@@ -67,7 +67,10 @@ const {
 
 vi.mock('node:fs/promises', () => ({
     default: {
-        access: mockAccess
+        access: mockAccess,
+        mkdir: vi.fn(),
+        open: vi.fn(async () => ({writeFile: vi.fn(), close: vi.fn()})),
+        unlink: vi.fn()
     },
     access: mockAccess
 }))
@@ -287,7 +290,7 @@ describe('main entrypoint', () => {
                 return undefined
             }
 
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget.mockResolvedValue({deploymentConfig})
         mockResolvePendingSnapshot.mockResolvedValue(snapshot)
@@ -350,7 +353,7 @@ describe('main entrypoint', () => {
                 return undefined
             }
 
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget.mockResolvedValue({deploymentConfig})
 
@@ -404,7 +407,7 @@ describe('main entrypoint', () => {
         const applyExecutionMode = vi.fn().mockResolvedValue(false)
 
         mockAccess.mockImplementation(async () => {
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget.mockResolvedValue({
             deploymentConfig,
@@ -463,7 +466,7 @@ describe('main entrypoint', () => {
         const applyExecutionMode = vi.fn().mockResolvedValue(false)
 
         mockAccess.mockImplementation(async () => {
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget.mockResolvedValue({
             deploymentConfig,
@@ -547,7 +550,7 @@ describe('main entrypoint', () => {
         }
 
         mockAccess.mockImplementation(async () => {
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget
             .mockResolvedValueOnce({
@@ -634,7 +637,7 @@ describe('main entrypoint', () => {
         }
 
         mockAccess.mockImplementation(async () => {
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget.mockResolvedValue({deploymentConfig})
         appContext.executionMode = {
@@ -749,7 +752,7 @@ describe('main entrypoint', () => {
                 return undefined
             }
 
-            throw new Error('ENOENT')
+            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
         })
         mockSelectDeploymentTarget.mockResolvedValue({deploymentConfig})
         mockResolvePendingSnapshot.mockResolvedValue(null)

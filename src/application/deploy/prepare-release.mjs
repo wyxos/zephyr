@@ -2,10 +2,10 @@ import {ZephyrError} from '../../runtime/errors.mjs'
 import {normalizeDeploymentOptions} from '../../config/deployment-options.mjs'
 import {normalizeDeploymentCiPolicy, waitForDeploymentCi} from './github-ci-gate.mjs'
 
-export async function prepareDeploymentRelease({config, snapshot, executionMode = {}, rootDir, context, signal}) {
+export async function prepareDeploymentRelease({config, snapshot, executionMode = {}, rootDir, context, signal, requireExactCommit = false}) {
   const deployment = normalizeDeploymentOptions(Object.prototype.hasOwnProperty.call(snapshot ?? {}, 'deployment') ? snapshot.deployment : executionMode.deployment)
   const ci = normalizeDeploymentCiPolicy(Object.prototype.hasOwnProperty.call(snapshot ?? {}, 'ci') ? snapshot.ci : executionMode.ci)
-  if (!deployment && !ci && !snapshot?.expectedCommit) return {}
+  if (!requireExactCommit && !deployment && !ci && !snapshot?.expectedCommit) return {}
   const output = await context.runCommandCapture('git', ['rev-parse', 'HEAD'], {cwd: rootDir, ...(signal ? {signal} : {})})
   const expectedCommit = String(output?.stdout ?? output).trim()
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(expectedCommit)) {

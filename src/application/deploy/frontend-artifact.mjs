@@ -159,28 +159,32 @@ export async function prepareLocalFrontendArtifact({
     runCommand,
     runCommandCapture,
     logProcessing,
-    logSuccess
+    logSuccess,
+    alreadyBuilt = false,
+    expectedCommit = null
 } = {}) {
-    const buildCommand = await preflight.resolveSupportedBuildCommand(rootDir, {commandExists})
+    if (!alreadyBuilt) {
+        const buildCommand = await preflight.resolveSupportedBuildCommand(rootDir, {commandExists})
 
-    if (!buildCommand) {
-        throw new Error(
-            'Local-artifact deployment requires a supported `npm run build` command.'
-        )
-    }
+        if (!buildCommand) {
+            throw new Error(
+                'Local-artifact deployment requires a supported `npm run build` command.'
+            )
+        }
 
-    try {
-        await preflight.runBuild(rootDir, {
-            runCommand,
-            logProcessing,
-            logSuccess,
-            commandExists,
-            buildCommand
-        })
-    } catch (error) {
-        throw new Error(
-            `Failed to build the local frontend artifact.\n${formatCommandError(error)}`
-        )
+        try {
+            await preflight.runBuild(rootDir, {
+                runCommand,
+                logProcessing,
+                logSuccess,
+                commandExists,
+                buildCommand
+            })
+        } catch (error) {
+            throw new Error(
+                `Failed to build the local frontend artifact.\n${formatCommandError(error)}`
+            )
+        }
     }
 
     const manifestPath = path.join(rootDir, 'public', 'build', 'manifest.json')
@@ -198,6 +202,9 @@ export async function prepareLocalFrontendArtifact({
 
     if (!/^[0-9a-f]{40}$/i.test(commit)) {
         throw new Error('Unable to bind the local frontend artifact to an exact Git commit.')
+    }
+    if (expectedCommit && expectedCommit !== commit) {
+        throw new Error('Local HEAD changed while preparing the shared frontend artifact.')
     }
 
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zephyr-frontend-'))
