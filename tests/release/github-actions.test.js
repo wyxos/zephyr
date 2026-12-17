@@ -171,6 +171,143 @@ describe('release/github-actions', () => {
     )
   })
 
+  function mockSupersededRuns({initialRuns, laterRuns = initialRuns, conclusions}) {
+    let listCalls = 0
+
+    return vi.fn(async (command, args) => {
+      if (command === 'gh' && args[0] === '--version') {
+        return {stdout: 'gh version 2.0.0', stderr: ''}
+      }
+
+      if (command === 'git' && args[0] === 'rev-parse') {
+        return {stdout: 'abc123', stderr: ''}
+      }
+
+      if (command === 'gh' && args[0] === 'run' && args[1] === 'list') {
+        listCalls += 1
+        return {stdout: JSON.stringify(listCalls === 1 ? initialRuns : laterRuns), stderr: ''}
+      }
+
+      if (command === 'gh' && args[0] === 'run' && args[1] === 'watch') {
+        if (conclusions[args[2]] !== 'success') {
+          throw new Error('gh exited with code 1')
+        }
+
+        return {stdout: '', stderr: ''}
+      }
+
+      if (command === 'gh' && args[0] === 'run' && args[1] === 'view') {
+        return {stdout: JSON.stringify({status: 'completed', conclusion: conclusions[args[2]]}), stderr: ''}
+      }
+
+      return undefined
+    })
+  }
+
+  const branchDeploy = {
+    databaseId: 400,
+    workflowName: 'Deploy Demo',
+    createdAt: '2026-05-13T11:00:02Z',
+    url: 'https://github.test/runs/400'
+  }
+  const tagDeploy = {
+    databaseId: 401,
+    workflowName: 'Deploy Demo',
+    createdAt: '2026-05-13T11:00:02Z',
+    url: 'https://github.test/runs/401'
+  }
+  const tagPublish = {
+    databaseId: 402,
+    workflowName: 'Publish Package',
+    createdAt: '2026-05-13T11:00:02Z',
+    url: 'https://github.test/runs/402'
+  }
+
+  it('accepts a run cancelled by a newer run of the same workflow for the release commit', async () => {
+    await createWorkflowFile()
+
+    const runCommand = mockSupersededRuns({
+      initialRuns: [branchDeploy, tagDeploy, tagPublish],
+      conclusions: {400: 'cancelled', 401: 'success', 402: 'success'}
+    })
+    const logWarning = vi.fn()
+
+    await expect(waitForGitHubReleaseWorkflows(rootDir, {
+      runCommand,
+      logWarning,
+      pushStartedAt: new Date('2026-05-13T11:00:00Z'),
+      timeoutMs: 0
+    })).resolves.toMatchObject({
+      status: 'watched',
+      runs: [
+        expect.objectContaining({databaseId: 401}),
+        expect.objectContaining({databaseId: 402})
+      ],
+      superseded: [expect.objectContaining({databaseId: 400})]
+    })
+
+    expect(logWarning).toHaveBeenCalledWith(
+      'GitHub Actions workflow Deploy Demo #400 was cancelled by the newer run Deploy Demo #401 for the same release commit; following the newer run.'
+    )
+    const watchedIds = runCommand.mock.calls
+      .filter(([command, args]) => command === 'gh' && args[1] === 'watch')
+      .map(([, args]) => args[2])
+    expect(watchedIds).toEqual(['400', '401', '402'])
+  })
+
+  it('follows a superseding run that appeared after the initial listing', async () => {
+    await createWorkflowFile()
+
+    const runCommand = mockSupersededRuns({
+      initialRuns: [branchDeploy],
+      laterRuns: [branchDeploy, tagDeploy],
+      conclusions: {400: 'cancelled', 401: 'success'}
+    })
+
+    await expect(waitForGitHubReleaseWorkflows(rootDir, {
+      runCommand,
+      pushStartedAt: new Date('2026-05-13T11:00:00Z'),
+      timeoutMs: 0
+    })).resolves.toMatchObject({
+      status: 'watched',
+      runs: [expect.objectContaining({databaseId: 401})]
+    })
+  })
+
+  it('fails when the newer run that superseded a cancelled run also fails', async () => {
+    await createWorkflowFile()
+
+    const runCommand = mockSupersededRuns({
+      initialRuns: [branchDeploy, tagDeploy],
+      conclusions: {400: 'cancelled', 401: 'failure'}
+    })
+
+    await expect(waitForGitHubReleaseWorkflows(rootDir, {
+      runCommand,
+      pushStartedAt: new Date('2026-05-13T11:00:00Z'),
+      timeoutMs: 0
+    })).rejects.toThrow(
+      'GitHub Actions workflow Deploy Demo #401 failed or could not be watched. https://github.test/runs/401'
+    )
+  })
+
+  it('fails when a cancelled run has no newer run of the same workflow', async () => {
+    await createWorkflowFile()
+
+    const runCommand = mockSupersededRuns({
+      initialRuns: [branchDeploy, tagPublish],
+      conclusions: {400: 'cancelled', 402: 'success'}
+    })
+
+    await expect(waitForGitHubReleaseWorkflows(rootDir, {
+      runCommand,
+      pushStartedAt: new Date('2026-05-13T11:00:00Z'),
+      timeoutMs: 0
+    })).rejects.toThrow(
+      'GitHub Actions workflow Deploy Demo #400 failed or could not be watched. https://github.test/runs/400'
+    )
+  })
+
   it('warns and skips when no workflow run appears for the release push', async () => {
     await createWorkflowFile()
 

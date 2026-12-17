@@ -148,6 +148,8 @@ For Laravel app deployments, `--maintenance on|off` overrides both the saved pre
 
 `--then-deploy <path>` is available for `--type node` and `--type vue` package releases. After the package release succeeds and the published version is visible on npm, Zephyr updates the local consumer repository, commits the consumer dependency change, and deploys that consumer through its normal Zephyr app-deploy preset. Use `--consumer-preset <name>` to choose the app preset and `--consumer-package <name>` when the consumer dependency name differs from the released package name. Pass `--consumer-auto-commit` when the consumer app may already have pending changes; Zephyr will stage, commit, and push all pending consumer changes before applying the dependency bump. Consumer lockfiles are refreshed only when the consumer repository already tracks an npm lockfile; Zephyr does not create or commit server-side lockfiles.
 
+After a `--type node`, `--type vue` or `--type packagist` release push, Zephyr watches every GitHub Actions `push` run for the release commit when the repository has workflows and `gh` is available. A run fails the release unless GitHub cancelled it in favor of a newer run of the same workflow for the same commit, as happens when the branch push and the tag push share a `concurrency` group with `cancel-in-progress`. Zephyr then warns and follows the newer run, whose result decides the release.
+
 ## AI Agents and Automation
 
 Zephyr can be used safely by Codex, CI jobs, or other automation once configuration is already in place.

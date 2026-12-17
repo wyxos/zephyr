@@ -74,6 +74,67 @@ function workflowLabel(run) {
   return `${workflowName}${databaseId ? ` ${databaseId}` : ''}`
 }
 
+async function listCurrentPushRuns(rootDir, {runCommand, headSha, pushStartedAt}) {
+  const {stdout} = await runCommand('gh', [
+    'run',
+    'list',
+    '--commit',
+    headSha,
+    '--event',
+    'push',
+    '--json',
+    'databaseId,status,conclusion,workflowName,createdAt,url',
+    '--limit',
+    '20'
+  ], {
+    capture: true,
+    cwd: rootDir
+  })
+
+  return parseWorkflowRuns(stdout)
+    .filter((run) => run?.databaseId)
+    .filter((run) => isRunForCurrentPush(run, pushStartedAt))
+}
+
+async function readRunConclusion(rootDir, runId, {runCommand}) {
+  try {
+    const {stdout} = await runCommand('gh', [
+      'run',
+      'view',
+      String(runId),
+      '--json',
+      'status,conclusion'
+    ], {
+      capture: true,
+      cwd: rootDir
+    })
+    const parsed = JSON.parse(stdout || '{}')
+
+    return parsed?.status === 'completed' ? parsed.conclusion ?? null : null
+  } catch {
+    return null
+  }
+}
+
+// With `concurrency: cancel-in-progress`, a branch push and a tag push of the
+// same release commit start the same workflow twice and the newer run cancels
+// the older one. The newer run is the one that matters.
+async function findSupersedingRun(rootDir, cancelledRun, {runCommand, headSha, pushStartedAt}) {
+  let runs
+  try {
+    runs = await listCurrentPushRuns(rootDir, {runCommand, headSha, pushStartedAt})
+  } catch {
+    return null
+  }
+
+  const workflowName = cancelledRun.workflowName || cancelledRun.name
+
+  return runs
+    .filter((run) => (run.workflowName || run.name) === workflowName)
+    .filter((run) => Number(run.databaseId) > Number(cancelledRun.databaseId))
+    .sort((left, right) => Number(left.databaseId) - Number(right.databaseId))[0] ?? null
+}
+
 async function findCurrentPushRuns(rootDir, {
   runCommand,
   headSha,
@@ -86,25 +147,7 @@ async function findCurrentPushRuns(rootDir, {
   let shouldPoll = true
 
   while (shouldPoll) {
-    const {stdout} = await runCommand('gh', [
-      'run',
-      'list',
-      '--commit',
-      headSha,
-      '--event',
-      'push',
-      '--json',
-      'databaseId,status,conclusion,workflowName,createdAt,url',
-      '--limit',
-      '20'
-    ], {
-      capture: true,
-      cwd: rootDir
-    })
-
-    const runs = parseWorkflowRuns(stdout)
-      .filter((run) => run?.databaseId)
-      .filter((run) => isRunForCurrentPush(run, pushStartedAt))
+    const runs = await listCurrentPushRuns(rootDir, {runCommand, headSha, pushStartedAt})
 
     if (runs.length > 0) {
       return runs
@@ -177,7 +220,13 @@ export async function waitForGitHubReleaseWorkflows(rootDir = process.cwd(), {
     return {status: 'skipped', reason: 'no-runs', runs: []}
   }
 
-  for (const run of runs) {
+  const queue = [...runs]
+  const queuedIds = new Set(queue.map((run) => String(run.databaseId)))
+  const watched = []
+  const superseded = []
+
+  while (queue.length > 0) {
+    const run = queue.shift()
     const label = workflowLabel(run)
     logStep?.(`Watching GitHub Actions workflow ${label}...`)
 
@@ -186,12 +235,30 @@ export async function waitForGitHubReleaseWorkflows(rootDir = process.cwd(), {
         cwd: rootDir
       })
     } catch (_error) {
-      const suffix = run.url ? ` ${run.url}` : ''
-      throw new Error(`GitHub Actions workflow ${label} failed or could not be watched.${suffix}`)
+      const conclusion = await readRunConclusion(rootDir, run.databaseId, {runCommand})
+      const successor = conclusion === 'cancelled'
+        ? await findSupersedingRun(rootDir, run, {runCommand, headSha, pushStartedAt})
+        : null
+
+      if (!successor) {
+        const suffix = run.url ? ` ${run.url}` : ''
+        throw new Error(`GitHub Actions workflow ${label} failed or could not be watched.${suffix}`)
+      }
+
+      logWarning?.(`GitHub Actions workflow ${label} was cancelled by the newer run ${workflowLabel(successor)} for the same release commit; following the newer run.`)
+      superseded.push(run)
+
+      if (!queuedIds.has(String(successor.databaseId))) {
+        queuedIds.add(String(successor.databaseId))
+        queue.push(successor)
+      }
+
+      continue
     }
 
+    watched.push(run)
     logSuccess?.(`GitHub Actions workflow ${label} completed successfully.`)
   }
 
-  return {status: 'watched', reason: null, runs}
+  return {status: 'watched', reason: null, runs: watched, superseded}
 }
