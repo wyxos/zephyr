@@ -208,11 +208,13 @@ export async function prepareLocalFrontendArtifact({
     }
 
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zephyr-frontend-'))
-    const archivePath = path.join(tempDir, 'public-build.tar.gz')
+    const archiveName = 'public-build.tar.gz'
+    const archivePath = path.join(tempDir, archiveName)
 
     try {
-        await runCommand('tar', ['-czf', archivePath, '-C', rootDir, 'public/build'], {
-            cwd: rootDir,
+        // A relative archive name: GNU tar (Git for Windows) reads `C:\...` as `host:path`.
+        await runCommand('tar', ['-czf', archiveName, '-C', rootDir, 'public/build'], {
+            cwd: tempDir,
             capture: true
         })
 

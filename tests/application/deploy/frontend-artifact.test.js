@@ -67,7 +67,7 @@ describe('application/deploy/frontend-artifact', () => {
             scripts: {build: 'vite build'}
         }))
 
-        const runCommand = vi.fn(async (command, args) => {
+        const runCommand = vi.fn(async (command, args, options = {}) => {
             if (command === 'npm') {
                 const buildDir = path.join(rootDir, 'public', 'build')
                 await fs.mkdir(buildDir, {recursive: true})
@@ -76,7 +76,7 @@ describe('application/deploy/frontend-artifact', () => {
                 return
             }
 
-            await execFileAsync(command, args, {cwd: rootDir})
+            await execFileAsync(command, args, {cwd: options.cwd ?? rootDir})
         })
         const commit = 'c'.repeat(40)
         const artifact = await prepareLocalFrontendArtifact({
@@ -126,7 +126,8 @@ describe('application/deploy/frontend-artifact', () => {
         )
     })
 
-    it('normalizes staged build permissions before atomic activation', async () => {
+    // Windows file modes cannot represent the POSIX modes the remote activation sets.
+    it.skipIf(process.platform === 'win32')('normalizes staged build permissions before atomic activation', async () => {
         const rootDir = await makeTempDir('zephyr-permission-activation-')
         const sourceDir = path.join(rootDir, 'artifact-source')
         const sourceBuildDir = path.join(sourceDir, 'public', 'build')
@@ -159,7 +160,7 @@ describe('application/deploy/frontend-artifact', () => {
 
         await fs.mkdir(path.dirname(remoteArchivePath), {recursive: true})
         await execFileAsync('tar', [
-            '-czf', remoteArchivePath,
+            '-czf', artifact.remoteArchivePath,
             '-C', sourceDir,
             'public/build'
         ], {cwd: rootDir})
